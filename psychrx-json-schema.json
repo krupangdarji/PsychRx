@@ -1,0 +1,453 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://psychrx.local/schemas/psychrx-json-schema.json",
+  "title": "PsychRx Clinical Psychopharmacology Toolkit JSON Import Schema",
+  "description": "JSON Schema mirroring PsychRx's exact Zod validation rules (src/lib/validation.ts) for BulkImportBundle, DrugMonograph, ClinicalModuleEntry, ClinicalStatement, IndicationSpecificDosage, TextbookReference, ReceptorActivity, and CYPProfile.",
+  "oneOf": [
+    { "$ref": "#/$defs/BulkImportBundle" },
+    { "$ref": "#/$defs/DrugMonograph" },
+    { "$ref": "#/$defs/ClinicalModuleEntry" },
+    {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/DrugMonograph" }
+    }
+  ],
+  "$defs": {
+    "ContentStatus": {
+      "type": "string",
+      "enum": ["draft", "pending_review", "verified", "published"]
+    },
+    "ClinicalSeverity": {
+      "type": "string",
+      "enum": ["standard", "caution", "high_risk", "contraindicated"]
+    },
+    "ClinicalModuleType": {
+      "type": "string",
+      "enum": [
+        "interaction",
+        "cyp450",
+        "receptor",
+        "algorithm",
+        "comorbidity",
+        "adverse_effect",
+        "monitoring_protocol",
+        "deprescribing",
+        "switching",
+        "dose_equivalence",
+        "special_population"
+      ]
+    },
+    "TextbookReference": {
+      "title": "TextbookReference (TextbookCitation)",
+      "type": "object",
+      "required": ["id", "textbookTitle"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "textbookTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "authorOrEditor": { "type": "string", "maxLength": 240, "default": "" },
+        "edition": { "type": "string", "maxLength": 60, "default": "" },
+        "publicationYear": { "type": "string", "maxLength": 20, "default": "" },
+        "chapter": { "type": "string", "maxLength": 160, "default": "" },
+        "section": { "type": "string", "maxLength": 200, "default": "" },
+        "pageNumber": { "type": "string", "maxLength": 60, "default": "" },
+        "verificationStatus": { "$ref": "#/$defs/ContentStatus", "default": "draft" },
+        "reviewDate": { "type": "string", "maxLength": 40, "default": "" },
+        "notes": { "type": "string", "maxLength": 1000 }
+      }
+    },
+    "ClinicalStatement": {
+      "title": "ClinicalStatement",
+      "type": "object",
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 160 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "severity": { "$ref": "#/$defs/ClinicalSeverity" },
+        "divergenceGroup": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Shared topic key used when textbooks disagree so conflicting recommendations render separately."
+        },
+        "references": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/TextbookReference" }
+        }
+      }
+    },
+    "IndicationSpecificDosage": {
+      "title": "IndicationSpecificDosage",
+      "description": "Modeled identically to ClinicalStatement; `label` names the indication and `text` records the textbook dosage statement.",
+      "$ref": "#/$defs/ClinicalStatement"
+    },
+    "ReceptorActivity": {
+      "title": "ReceptorActivity (ReceptorActivityItem)",
+      "type": "object",
+      "required": ["id", "receptor"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receptor": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "agonist",
+            "partial_agonist",
+            "antagonist",
+            "inverse_agonist",
+            "inhibitor",
+            "modulator",
+            "unspecified"
+          ],
+          "default": "unspecified"
+        },
+        "affinitySummary": { "type": "string", "maxLength": 200, "default": "" },
+        "kiNm": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Strictly optional verified Ki value in nM; null if unverified."
+        },
+        "clinicalCorrelate": { "type": "string", "maxLength": 600 },
+        "occupancyDisclaimer": { "type": "string", "maxLength": 400 },
+        "references": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/TextbookReference" }
+        }
+      }
+    },
+    "CYPProfileItem": {
+      "title": "CYPProfile Item (CypEnzymeItem)",
+      "type": "object",
+      "required": ["id", "enzyme", "role"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enzyme": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "role": {
+          "type": "string",
+          "enum": ["substrate", "inhibitor", "inducer"]
+        },
+        "strength": {
+          "type": "string",
+          "enum": ["major", "minor", "strong", "moderate", "weak", "unspecified"],
+          "default": "unspecified"
+        },
+        "clinicalNote": { "type": "string", "maxLength": 600 },
+        "references": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/TextbookReference" }
+        }
+      }
+    },
+    "CYPProfile": {
+      "title": "CYPProfile",
+      "type": "array",
+      "maxItems": 30,
+      "default": [],
+      "items": { "$ref": "#/$defs/CYPProfileItem" }
+    },
+    "DrugMonograph": {
+      "title": "DrugMonograph",
+      "type": "object",
+      "required": ["genericName", "drugClass"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "genericName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "drugClass": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subClass": { "type": "string", "maxLength": 160, "default": "" },
+        "formulations": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "type": "string", "maxLength": 120 }
+        },
+        "mechanismOfAction": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "approvedIndications": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "offLabelIndications": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "indicationSpecificDosage": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/IndicationSpecificDosage" }
+        },
+        "startingDose": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "therapeuticDose": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "maximumDose": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "titration": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "pharmacokinetics": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "halfLife": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "halfLifeHoursNumeric": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0
+        },
+        "metabolism": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "activeMetabolites": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "receptorActivity": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "$ref": "#/$defs/ReceptorActivity" }
+        },
+        "cypProfile": { "$ref": "#/$defs/CYPProfile" },
+        "commonAdverseEffects": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "seriousAdverseEffects": {
+          "type": "array",
+          "maxItems": 40,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "contraindications": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "precautions": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "drugInteractions": {
+          "type": "array",
+          "maxItems": 50,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "pregnancyAndLactation": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "pediatricConsiderations": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "geriatricConsiderations": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "renalImpairment": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "hepaticImpairment": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "cardiacConsiderations": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "seizureConsiderations": {
+          "type": "array",
+          "maxItems": 20,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "baselineMonitoring": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "followUpMonitoring": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "switchingConsiderations": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "deprescribingConsiderations": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "clinicalPearls": {
+          "type": "array",
+          "maxItems": 30,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "references": {
+          "type": "array",
+          "maxItems": 100,
+          "default": [],
+          "items": { "$ref": "#/$defs/TextbookReference" }
+        },
+        "verificationStatus": { "$ref": "#/$defs/ContentStatus", "default": "draft" },
+        "status": { "$ref": "#/$defs/ContentStatus", "default": "draft" },
+        "reviewerName": { "type": "string", "maxLength": 160, "default": "" },
+        "lastReviewedDate": { "type": "string", "maxLength": 40, "default": "" },
+        "version": { "type": "integer", "minimum": 1, "default": 1 },
+        "interoperabilityCodes": {
+          "type": "object",
+          "properties": {
+            "antarmanDrugCode": { "type": "string", "maxLength": 80 },
+            "linkedScaleIds": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "maxLength": 80 }
+            }
+          }
+        }
+      }
+    },
+    "ClinicalModuleEntry": {
+      "title": "ClinicalModuleEntry (ClinicalEntry)",
+      "type": "object",
+      "required": ["moduleType", "title"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "moduleType": { "$ref": "#/$defs/ClinicalModuleType" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120, "default": "" },
+        "summary": { "type": "string", "maxLength": 4000, "default": "" },
+        "severity": { "$ref": "#/$defs/ClinicalSeverity", "default": "standard" },
+        "relatedDrugSlugs": {
+          "type": "array",
+          "maxItems": 50,
+          "default": [],
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "statements": {
+          "type": "array",
+          "maxItems": 60,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalStatement" }
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "references": {
+          "type": "array",
+          "maxItems": 60,
+          "default": [],
+          "items": { "$ref": "#/$defs/TextbookReference" }
+        },
+        "status": { "$ref": "#/$defs/ContentStatus", "default": "draft" },
+        "reviewerName": { "type": "string", "maxLength": 160, "default": "" },
+        "lastReviewedDate": { "type": "string", "maxLength": 40, "default": "" },
+        "version": { "type": "integer", "minimum": 1, "default": 1 }
+      }
+    },
+    "BulkImportBundle": {
+      "title": "BulkImportBundle",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "string" },
+        "drugs": {
+          "type": "array",
+          "maxItems": 500,
+          "default": [],
+          "items": { "$ref": "#/$defs/DrugMonograph" }
+        },
+        "clinicalEntries": {
+          "type": "array",
+          "maxItems": 500,
+          "default": [],
+          "items": { "$ref": "#/$defs/ClinicalModuleEntry" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,369 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hardened Global Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'krupangdarji@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 1 && slug.size() <= 128 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidStatus(status) {
+      return status in ['draft', 'pending_review', 'verified', 'published'];
+    }
+
+    function isValidSeverity(sev) {
+      return sev in ['standard', 'caution', 'high_risk', 'contraindicated'];
+    }
+
+    function isValidStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
+    }
+
+    function isValidObjectList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
+    }
+
+    function isOptionalObjectList(data, key, maxLen) {
+      return !(key in data) || isValidObjectList(data[key], maxLen);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidMonographStatementLists(data) {
+      return isOptionalObjectList(data, 'mechanismOfAction', 30)
+        && isOptionalObjectList(data, 'approvedIndications', 30)
+        && isOptionalObjectList(data, 'offLabelIndications', 30)
+        && isOptionalObjectList(data, 'indicationSpecificDosage', 30)
+        && isOptionalObjectList(data, 'startingDose', 20)
+        && isOptionalObjectList(data, 'therapeuticDose', 20)
+        && isOptionalObjectList(data, 'maximumDose', 20)
+        && isOptionalObjectList(data, 'titration', 20)
+        && isOptionalObjectList(data, 'pharmacokinetics', 30)
+        && isOptionalObjectList(data, 'halfLife', 20)
+        && isOptionalObjectList(data, 'metabolism', 20)
+        && isOptionalObjectList(data, 'activeMetabolites', 20)
+        && isOptionalObjectList(data, 'commonAdverseEffects', 40)
+        && isOptionalObjectList(data, 'seriousAdverseEffects', 40)
+        && isOptionalObjectList(data, 'contraindications', 30)
+        && isOptionalObjectList(data, 'precautions', 30)
+        && isOptionalObjectList(data, 'drugInteractions', 50)
+        && isOptionalObjectList(data, 'pregnancyAndLactation', 20)
+        && isOptionalObjectList(data, 'pediatricConsiderations', 20)
+        && isOptionalObjectList(data, 'geriatricConsiderations', 20)
+        && isOptionalObjectList(data, 'renalImpairment', 20)
+        && isOptionalObjectList(data, 'hepaticImpairment', 20)
+        && isOptionalObjectList(data, 'cardiacConsiderations', 20)
+        && isOptionalObjectList(data, 'seizureConsiderations', 20)
+        && isOptionalObjectList(data, 'baselineMonitoring', 30)
+        && isOptionalObjectList(data, 'followUpMonitoring', 30)
+        && isOptionalObjectList(data, 'switchingConsiderations', 30)
+        && isOptionalObjectList(data, 'deprescribingConsiderations', 30)
+        && isOptionalObjectList(data, 'clinicalPearls', 30);
+    }
+
+    function isValidDrugMonograph(data) {
+      return data.keys().hasAll([
+          'id', 'slug', 'genericName', 'drugClass', 'status',
+          'verificationStatus', 'version', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'genericName', 'drugClass', 'subClass', 'formulations',
+          'mechanismOfAction', 'approvedIndications', 'offLabelIndications',
+          'indicationSpecificDosage', 'startingDose', 'therapeuticDose', 'maximumDose',
+          'titration', 'pharmacokinetics', 'halfLife', 'halfLifeHoursNumeric',
+          'metabolism', 'activeMetabolites', 'receptorActivity', 'cypProfile',
+          'commonAdverseEffects', 'seriousAdverseEffects', 'contraindications',
+          'precautions', 'drugInteractions', 'pregnancyAndLactation',
+          'pediatricConsiderations', 'geriatricConsiderations', 'renalImpairment',
+          'hepaticImpairment', 'cardiacConsiderations', 'seizureConsiderations',
+          'baselineMonitoring', 'followUpMonitoring', 'switchingConsiderations',
+          'deprescribingConsiderations', 'clinicalPearls', 'references',
+          'verificationStatus', 'status', 'reviewerName', 'lastReviewedDate',
+          'version', 'interoperabilityCodes', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && isValidId(data.id)
+        && isValidSlug(data.slug)
+        && data.genericName is string && data.genericName.size() >= 1 && data.genericName.size() <= 160
+        && data.drugClass is string && data.drugClass.size() >= 1 && data.drugClass.size() <= 160
+        && (!('subClass' in data) || (data.subClass is string && data.subClass.size() <= 160))
+        && (!('formulations' in data) || isValidStringList(data.formulations, 40))
+        && isOptionalObjectList(data, 'references', 100)
+        && isOptionalObjectList(data, 'receptorActivity', 40)
+        && isOptionalObjectList(data, 'cypProfile', 30)
+        && isValidMonographStatementLists(data)
+        && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
+        && (!('lastReviewedDate' in data) || (data.lastReviewedDate is string && data.lastReviewedDate.size() <= 40))
+        && (!('halfLifeHoursNumeric' in data) || data.halfLifeHoursNumeric == null || data.halfLifeHoursNumeric is number)
+        && (!('interoperabilityCodes' in data) || data.interoperabilityCodes is map)
+        && isValidStatus(data.status)
+        && isValidStatus(data.verificationStatus)
+        && data.status == data.verificationStatus
+        && data.version is number && data.version >= 1
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClinicalEntry(data) {
+      return data.keys().hasAll([
+          'id', 'moduleType', 'title', 'status', 'version',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'moduleType', 'title', 'category', 'summary', 'severity',
+          'relatedDrugSlugs', 'statements', 'metadata', 'references',
+          'status', 'reviewerName', 'lastReviewedDate', 'version',
+          'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && isValidId(data.id)
+        && data.moduleType in [
+          'interaction', 'cyp450', 'receptor', 'algorithm', 'comorbidity',
+          'adverse_effect', 'monitoring_protocol', 'deprescribing',
+          'switching', 'dose_equivalence', 'special_population'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('category' in data) || (data.category is string && data.category.size() <= 120))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 4000))
+        && (!('severity' in data) || isValidSeverity(data.severity))
+        && (!('relatedDrugSlugs' in data) || isValidStringList(data.relatedDrugSlugs, 50))
+        && isOptionalObjectList(data, 'statements', 60)
+        && isOptionalObjectList(data, 'references', 60)
+        && (!('metadata' in data) || data.metadata is map)
+        && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
+        && (!('lastReviewedDate' in data) || (data.lastReviewedDate is string && data.lastReviewedDate.size() <= 40))
+        && isValidStatus(data.status)
+        && data.version is number && data.version >= 1
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTextbook(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'permitted', 'status', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'shortCode', 'authorsOrEditors', 'edition',
+          'publicationYear', 'publisher', 'permitted', 'status', 'notes',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && (!('shortCode' in data) || (data.shortCode is string && data.shortCode.size() <= 40))
+        && (!('authorsOrEditors' in data) || (data.authorsOrEditors is string && data.authorsOrEditors.size() <= 240))
+        && (!('edition' in data) || (data.edition is string && data.edition.size() <= 60))
+        && (!('publicationYear' in data) || (data.publicationYear is string && data.publicationYear.size() <= 20))
+        && (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && data.permitted is bool
+        && isValidStatus(data.status)
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRevision(data) {
+      return data.keys().hasAll([
+          'id', 'entityType', 'entityId', 'entityTitle', 'version',
+          'action', 'reviewerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'entityType', 'entityId', 'entityTitle', 'version',
+          'action', 'previousStatus', 'newStatus', 'reviewerName',
+          'reviewerUid', 'changeSummary', 'snapshot', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.entityType in ['drug', 'clinical_entry', 'textbook']
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.entityTitle is string && data.entityTitle.size() >= 1 && data.entityTitle.size() <= 240
+        && data.version is number && data.version >= 1
+        && data.action in ['created', 'updated', 'status_changed', 'imported', 'deleted']
+        && (!('previousStatus' in data) || (data.previousStatus is string && data.previousStatus.size() <= 40))
+        && (!('newStatus' in data) || (data.newStatus is string && data.newStatus.size() <= 40))
+        && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
+        && (!('changeSummary' in data) || (data.changeSummary is string && data.changeSummary.size() <= 1000))
+        && (!('snapshot' in data) || data.snapshot is map)
+        && data.reviewerUid is string && data.reviewerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['uid', 'favourites', 'recentlyViewed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'favourites', 'recentlyViewed', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && isValidStringList(data.favourites, 100)
+        && isValidStringList(data.recentlyViewed, 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'reviewerName', 'grantedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'reviewerName', 'grantedByUid', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.reviewerName is string && data.reviewerName.size() >= 1 && data.reviewerName.size() <= 160
+        && data.grantedByUid is string && data.grantedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /drugs/{drugId} {
+      allow get: if isValidId(drugId)
+        && (isAdmin() || (resource != null && existing().status == 'published'));
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(drugId)
+        && isValidDrugMonograph(incoming())
+        && incoming().id == drugId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(drugId)
+        && isValidDrugMonograph(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(drugId) && isAdmin();
+    }
+
+    match /clinical_entries/{entryId} {
+      allow get: if isValidId(entryId)
+        && (isAdmin() || (resource != null && existing().status == 'published'));
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidClinicalEntry(incoming())
+        && incoming().id == entryId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidClinicalEntry(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(entryId) && isAdmin();
+    }
+
+    match /textbooks/{textbookId} {
+      allow get: if isValidId(textbookId)
+        && (isAdmin() || (resource != null && existing().status == 'published'));
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(textbookId)
+        && isValidTextbook(incoming())
+        && incoming().id == textbookId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(textbookId)
+        && isValidTextbook(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(textbookId) && isAdmin();
+    }
+
+    // Immutable clinical audit trail
+    match /revisions/{revisionId} {
+      allow get: if isVerifiedUser() && isValidId(revisionId) && isAdmin();
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(revisionId)
+        && isValidRevision(incoming())
+        && incoming().id == revisionId
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Private clinician preferences (PII isolated; no self-escalation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPreferences(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPreferences(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'favourites', 'recentlyViewed', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Trusted RBAC admin lookup collection
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAdminRole(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+    }
+  }
+}

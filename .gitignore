@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Strictly exclude copyrighted textbook PDFs and unpublished clinical source materials
+*.pdf
+*.epub
+*.djvu
+textbooks/
+source-materials/
+unpublished-sources/
+private-clinical-data/
+DRAFT_firestore.rules

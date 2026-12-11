@@ -1,0 +1,210 @@
+{
+  "schemaVersion": "1.0.0",
+  "drugs": [
+    {
+      "id": "demo-placeholder-agent-001",
+      "slug": "demo-placeholder-agent-001",
+      "genericName": "PLACEHOLDER_AGENT_ALPHA (Nonclinical Structural Demo)",
+      "drugClass": "PLACEHOLDER_CLASS_1",
+      "subClass": "PLACEHOLDER_SUBCLASS_A",
+      "formulations": [
+        "PLACEHOLDER_FORMULATION_1",
+        "PLACEHOLDER_FORMULATION_2"
+      ],
+      "mechanismOfAction": [
+        {
+          "id": "stmt-moa-001",
+          "label": "Placeholder Mechanism Summary",
+          "text": "Nonclinical placeholder statement illustrating structure only. Replace with verified textbook-derived summary.",
+          "severity": "standard",
+          "references": [
+            {
+              "id": "ref-placeholder-001",
+              "textbookTitle": "PLACEHOLDER_PERMITTED_TEXTBOOK_TITLE",
+              "authorOrEditor": "",
+              "edition": "",
+              "publicationYear": "",
+              "chapter": "",
+              "section": "",
+              "pageNumber": "",
+              "verificationStatus": "draft",
+              "reviewDate": "",
+              "notes": "Nonclinical placeholder citation — supply verified textbook reference before publishing."
+            }
+          ]
+        }
+      ],
+      "approvedIndications": [
+        {
+          "id": "stmt-ind-001",
+          "label": "Placeholder Approved Indication",
+          "text": "Nonclinical placeholder text — clinical content awaiting textbook verification.",
+          "severity": "standard",
+          "references": []
+        }
+      ],
+      "offLabelIndications": [],
+      "indicationSpecificDosage": [
+        {
+          "id": "stmt-isd-001",
+          "label": "PLACEHOLDER_INDICATION_LABEL_A",
+          "text": "Nonclinical placeholder illustrating an IndicationSpecificDosage entry (ClinicalStatement). Do not treat as clinical dosing.",
+          "severity": "standard",
+          "divergenceGroup": "placeholder-divergence-topic-1",
+          "references": [
+            {
+              "id": "ref-placeholder-isd-1",
+              "textbookTitle": "PLACEHOLDER_TEXTBOOK_SOURCE_A",
+              "authorOrEditor": "",
+              "edition": "",
+              "publicationYear": "",
+              "chapter": "",
+              "section": "",
+              "pageNumber": "",
+              "verificationStatus": "draft",
+              "reviewDate": ""
+            }
+          ]
+        },
+        {
+          "id": "stmt-isd-002",
+          "label": "PLACEHOLDER_INDICATION_LABEL_A (Alternate Source Example)",
+          "text": "Second nonclinical placeholder sharing divergenceGroup to demonstrate side-by-side display when textbooks disagree.",
+          "severity": "caution",
+          "divergenceGroup": "placeholder-divergence-topic-1",
+          "references": [
+            {
+              "id": "ref-placeholder-isd-2",
+              "textbookTitle": "PLACEHOLDER_TEXTBOOK_SOURCE_B",
+              "authorOrEditor": "",
+              "edition": "",
+              "publicationYear": "",
+              "chapter": "",
+              "section": "",
+              "pageNumber": "",
+              "verificationStatus": "draft",
+              "reviewDate": ""
+            }
+          ]
+        }
+      ],
+      "startingDose": [],
+      "therapeuticDose": [],
+      "maximumDose": [],
+      "titration": [],
+      "pharmacokinetics": [],
+      "halfLife": [],
+      "halfLifeHoursNumeric": null,
+      "metabolism": [],
+      "activeMetabolites": [],
+      "receptorActivity": [
+        {
+          "id": "rec-placeholder-001",
+          "receptor": "PLACEHOLDER_TARGET_1",
+          "action": "unspecified",
+          "affinitySummary": "Textbook reference pending.",
+          "kiNm": null,
+          "clinicalCorrelate": "Nonclinical placeholder — replace with verified textbook correlate.",
+          "occupancyDisclaimer": "In vitro affinity does not represent clinical receptor occupancy.",
+          "references": []
+        }
+      ],
+      "cypProfile": [
+        {
+          "id": "cyp-placeholder-001",
+          "enzyme": "PLACEHOLDER_ENZYME_1",
+          "role": "substrate",
+          "strength": "unspecified",
+          "clinicalNote": "Nonclinical placeholder — clinical content awaiting textbook verification.",
+          "references": []
+        }
+      ],
+      "commonAdverseEffects": [],
+      "seriousAdverseEffects": [],
+      "contraindications": [],
+      "precautions": [],
+      "drugInteractions": [],
+      "pregnancyAndLactation": [],
+      "pediatricConsiderations": [],
+      "geriatricConsiderations": [],
+      "renalImpairment": [],
+      "hepaticImpairment": [],
+      "cardiacConsiderations": [],
+      "seizureConsiderations": [],
+      "baselineMonitoring": [],
+      "followUpMonitoring": [],
+      "switchingConsiderations": [],
+      "deprescribingConsiderations": [],
+      "clinicalPearls": [],
+      "references": [
+        {
+          "id": "ref-mono-placeholder-001",
+          "textbookTitle": "PLACEHOLDER_PERMITTED_TEXTBOOK_TITLE",
+          "authorOrEditor": "",
+          "edition": "",
+          "publicationYear": "",
+          "chapter": "",
+          "section": "",
+          "pageNumber": "",
+          "verificationStatus": "draft",
+          "reviewDate": "",
+          "notes": "Nonclinical structural demonstration only."
+        }
+      ],
+      "verificationStatus": "draft",
+      "status": "draft",
+      "reviewerName": "Dr. Krupang Darji",
+      "lastReviewedDate": "",
+      "version": 1,
+      "interoperabilityCodes": {
+        "antarmanDrugCode": "DEMO-CODE-001",
+        "linkedScaleIds": [
+          "DEMO-SCALE-001"
+        ]
+      }
+    }
+  ],
+  "clinicalEntries": [
+    {
+      "id": "demo-interaction-placeholder-001",
+      "moduleType": "interaction",
+      "title": "PLACEHOLDER_INTERACTION_RECORD_1 (Nonclinical Structural Demo)",
+      "category": "PLACEHOLDER_CATEGORY",
+      "summary": "Nonclinical placeholder demonstrating a ClinicalModuleEntry object.",
+      "severity": "standard",
+      "relatedDrugSlugs": [
+        "demo-placeholder-agent-001"
+      ],
+      "statements": [
+        {
+          "id": "stmt-entry-001",
+          "label": "Placeholder Statement",
+          "text": "Nonclinical placeholder text — clinical content awaiting textbook verification.",
+          "severity": "standard",
+          "references": [
+            {
+              "id": "ref-entry-placeholder-001",
+              "textbookTitle": "PLACEHOLDER_PERMITTED_TEXTBOOK_TITLE",
+              "authorOrEditor": "",
+              "edition": "",
+              "publicationYear": "",
+              "chapter": "",
+              "section": "",
+              "pageNumber": "",
+              "verificationStatus": "draft",
+              "reviewDate": ""
+            }
+          ]
+        }
+      ],
+      "metadata": {
+        "placeholderKey": "nonclinical-demo-value"
+      },
+      "references": [],
+      "status": "draft",
+      "reviewerName": "Dr. Krupang Darji",
+      "lastReviewedDate": "",
+      "version": 1
+    }
+  ]
+}

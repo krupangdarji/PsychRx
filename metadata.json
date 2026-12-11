@@ -1,0 +1,8 @@
+{
+  "name": "PsychRx — Clinical Psychopharmacology Toolkit",
+  "description": "Textbook-based clinical psychopharmacology reference platform developed by Dr. Krupang Darji for psychiatrists, psychiatry residents, medical officers, and medical students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

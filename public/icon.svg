@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="108" fill="#0B1F3A"/>
+  <rect x="28" y="28" width="456" height="456" rx="84" stroke="#0D9488" stroke-opacity="0.35" stroke-width="8"/>
+  <!-- Stylized Psi + Rx emblem -->
+  <path d="M256 108V396" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round"/>
+  <path d="M148 156C148 228 192 276 256 276C320 276 364 228 364 156" stroke="#14B8A6" stroke-width="28" stroke-linecap="round"/>
+  <path d="M204 396H308" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round"/>
+  <circle cx="148" cy="148" r="16" fill="#14B8A6"/>
+  <circle cx="364" cy="148" r="16" fill="#14B8A6"/>
+  <circle cx="256" cy="108" r="16" fill="#FFFFFF"/>
+</svg>

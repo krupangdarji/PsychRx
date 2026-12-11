@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "DrugMonograph": {
+      "title": "Drug Monograph",
+      "description": "Structured textbook-derived psychopharmacology monograph supporting all 36 required clinical fields and multi-reference verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9\\-]+$" },
+        "genericName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "drugClass": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subClass": { "type": "string", "maxLength": 160 },
+        "formulations": { "type": "array", "description": "Available pharmaceutical formulations (max 40)" },
+        "mechanismOfAction": { "type": "array", "description": "Cited clinical statements for mechanism of action" },
+        "approvedIndications": { "type": "array", "description": "Cited clinical statements for approved indications" },
+        "offLabelIndications": { "type": "array", "description": "Cited clinical statements for off-label indications" },
+        "indicationSpecificDosage": { "type": "array", "description": "Indication-specific dosage statements with citations" },
+        "startingDose": { "type": "array", "description": "Cited starting dose entries" },
+        "therapeuticDose": { "type": "array", "description": "Cited therapeutic dose entries" },
+        "maximumDose": { "type": "array", "description": "Cited maximum dose entries" },
+        "titration": { "type": "array", "description": "Cited titration schedules" },
+        "pharmacokinetics": { "type": "array", "description": "General pharmacokinetic statements" },
+        "halfLife": { "type": "array", "description": "Cited half-life entries" },
+        "metabolism": { "type": "array", "description": "Cited metabolism and CYP450 pathways" },
+        "activeMetabolites": { "type": "array", "description": "Cited active metabolites" },
+        "receptorActivity": { "type": "array", "description": "Structured receptor pharmacology rows (affinity != occupancy)" },
+        "commonAdverseEffects": { "type": "array", "description": "Cited common adverse effects" },
+        "seriousAdverseEffects": { "type": "array", "description": "Cited serious adverse effects and high-risk warnings" },
+        "contraindications": { "type": "array", "description": "Cited contraindications" },
+        "precautions": { "type": "array", "description": "Cited clinical precautions" },
+        "drugInteractions": { "type": "array", "description": "Cited drug interaction entries" },
+        "pregnancyAndLactation": { "type": "array", "description": "Cited pregnancy and lactation guidance" },
+        "pediatricConsiderations": { "type": "array", "description": "Cited pediatric prescribing considerations" },
+        "geriatricConsiderations": { "type": "array", "description": "Cited geriatric prescribing considerations" },
+        "renalImpairment": { "type": "array", "description": "Cited renal dosing and impairment considerations" },
+        "hepaticImpairment": { "type": "array", "description": "Cited hepatic dosing and impairment considerations" },
+        "cardiacConsiderations": { "type": "array", "description": "Cited cardiac and QTc considerations" },
+        "seizureConsiderations": { "type": "array", "description": "Cited seizure threshold considerations" },
+        "baselineMonitoring": { "type": "array", "description": "Cited baseline clinical and laboratory monitoring" },
+        "followUpMonitoring": { "type": "array", "description": "Cited follow-up monitoring schedules" },
+        "switchingConsiderations": { "type": "array", "description": "Cited switching and cross-tapering considerations" },
+        "deprescribingConsiderations": { "type": "array", "description": "Cited deprescribing and withdrawal considerations" },
+        "clinicalPearls": { "type": "array", "description": "Cited textbook-derived clinical pearls" },
+        "references": { "type": "array", "description": "Structured textbook references attached to this monograph" },
+        "cypProfile": { "type": "array", "description": "Structured CYP450 substrate/inhibitor/inducer entries" },
+        "verificationStatus": { "type": "string", "enum": ["draft", "pending_review", "verified", "published"] },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "verified", "published"] },
+        "reviewerName": { "type": "string", "maxLength": 160 },
+        "lastReviewedDate": { "type": "string", "maxLength": 40 },
+        "version": { "type": "number" },
+        "interoperabilityCodes": { "type": "object", "description": "Optional Antarman Clinic Management / Clinical Scales integration IDs" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "slug", "genericName", "drugClass", "status", "verificationStatus", "version", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "ClinicalEntry": {
+      "title": "Modular Clinical Reference Entry",
+      "description": "Extensible clinical database record powering interactions, CYP450, receptor explorer, comorbidities, adverse effects, algorithms, monitoring, deprescribing, switching, and dose equivalence modules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleType": {
+          "type": "string",
+          "enum": [
+            "interaction",
+            "cyp450",
+            "receptor",
+            "algorithm",
+            "comorbidity",
+            "adverse_effect",
+            "monitoring_protocol",
+            "deprescribing",
+            "switching",
+            "dose_equivalence",
+            "special_population"
+          ]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "severity": { "type": "string", "enum": ["standard", "caution", "high_risk", "contraindicated"] },
+        "relatedDrugSlugs": { "type": "array", "description": "Linked drug slugs (max 50)" },
+        "statements": { "type": "array", "description": "Cited clinical statements supporting multi-textbook divergence" },
+        "metadata": { "type": "object", "description": "Module-specific structured clinical payload" },
+        "references": { "type": "array", "description": "Structured textbook references" },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "verified", "published"] },
+        "reviewerName": { "type": "string", "maxLength": 160 },
+        "lastReviewedDate": { "type": "string", "maxLength": 40 },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "moduleType", "title", "status", "version", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "TextbookReference": {
+      "title": "Permitted Textbook Record",
+      "description": "Metadata for developer-approved psychopharmacology textbooks in the Reference Library.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "shortCode": { "type": "string", "maxLength": 40 },
+        "authorsOrEditors": { "type": "string", "maxLength": 240 },
+        "edition": { "type": "string", "maxLength": 60 },
+        "publicationYear": { "type": "string", "maxLength": 20 },
+        "publisher": { "type": "string", "maxLength": 160 },
+        "permitted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "verified", "published"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "permitted", "status", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "ClinicalRevision": {
+      "title": "Clinical Revision Audit Log",
+      "description": "Immutable revision history entry tracking every creation, edit, import, verification, and publication.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["drug", "clinical_entry", "textbook"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "version": { "type": "number" },
+        "action": { "type": "string", "enum": ["created", "updated", "status_changed", "imported", "deleted"] },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "reviewerName": { "type": "string", "maxLength": 160 },
+        "reviewerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "changeSummary": { "type": "string", "maxLength": 1000 },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityType", "entityId", "entityTitle", "version", "action", "reviewerUid", "createdAt"]
+    },
+    "UserPreference": {
+      "title": "Clinician Workspace Preferences",
+      "description": "Private clinician profile storing favourite medications and recently viewed monograph IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "favourites": { "type": "array", "description": "Bookmarked drug IDs (max 100)" },
+        "recentlyViewed": { "type": "array", "description": "Recently viewed drug IDs (max 30)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "favourites", "recentlyViewed", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "Clinical Administrator Record",
+      "description": "Trusted RBAC document granting administrative clinical content review and publishing privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewerName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "reviewerName", "grantedByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/drugs/{drugId}": {
+      "schema": { "$ref": "#/entities/DrugMonograph" },
+      "description": "Centralized drug monographs. Public users can only read records with status == 'published'; admins manage full lifecycle."
+    },
+    "/clinical_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/ClinicalEntry" },
+      "description": "Modular clinical entries (interactions, CYP450, receptors, algorithms, comorbidities, adverse effects, monitoring, deprescribing, switching, dose equivalence, special populations). Public reads restricted to status == 'published'."
+    },
+    "/textbooks/{textbookId}": {
+      "schema": { "$ref": "#/entities/TextbookReference" },
+      "description": "Permitted textbook library metadata. Public reads restricted to status == 'published'."
+    },
+    "/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/ClinicalRevision" },
+      "description": "Immutable clinical revision history audit trail. Admin-only read/create."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Private clinician favourites and recently viewed medication history. Owner or Admin access only."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Trusted clinical reviewer/admin role assignments."
+    }
+  }
+}
