@@ -10,6 +10,7 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'krupangdarji@gmail.com';
+export const ADMIN_OWNER_UID = 'uv1Fo9z3IeSpM5Xma62q4LT7Qu92';
 
 export enum OperationType {
   CREATE = 'create',

@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { CompletenessAuditPanel } from '@/src/components/clinical/CompletenessAuditPanel';
 import { Button } from '@/src/components/ui/button';
 import {
   Dialog,
@@ -11,10 +12,17 @@ import {
 import { Input } from '@/src/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { Textarea } from '@/src/components/ui/textarea';
-import { PERMITTED_TEXTBOOK_TITLES } from '@/src/data/permittedTextbooks';
+import {
+  NO_REFERENCED_DATA_MESSAGE,
+  PERMITTED_TEXTBOOK_TITLES,
+} from '@/src/data/permittedTextbooks';
 import { createEmptyMonographTemplate } from '@/src/data/templates';
 import { saveDrugMonograph } from '@/src/lib/clinicalRepository';
-import { canPublishMonograph, detectMissingReferences, toSlug } from '@/src/lib/validation';
+import {
+  auditMonographGovernance,
+  SAFETY_CRITICAL_CATEGORY_LABELS,
+} from '@/src/lib/completenessAudit';
+import { canPublishMonograph, toSlug } from '@/src/lib/validation';
 import {
   MONOGRAPH_STATEMENT_FIELDS,
   type ClinicalSeverity,
@@ -82,22 +90,49 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
   );
   const [activeFieldKey, setActiveFieldKey] = useState<MonographStatementFieldKey>('mechanismOfAction');
   const [changeSummary, setChangeSummary] = useState('');
+  const [safetyAcknowledged, setSafetyAcknowledged] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const missingIssues = useMemo(
+  const parsedFormulations = useMemo(
     () =>
-      detectMissingReferences({
-        ...draft,
-        updatedByUid: 'preview',
-      }),
-    [draft]
+      formulationsInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [formulationsInput]
   );
 
-  const publishCheck = useMemo(
-    () => canPublishMonograph({ ...draft, updatedByUid: 'preview' }),
-    [draft]
+  const draftWithFormulations = useMemo(
+    () => ({
+      ...draft,
+      formulations: parsedFormulations,
+    }),
+    [draft, parsedFormulations]
   );
+
+  const governanceAudit = useMemo(
+    () => auditMonographGovernance(draftWithFormulations),
+    [draftWithFormulations]
+  );
+
+  const missingIssues = governanceAudit.citationCompleteness.issues;
+  const missingSafetyKey = governanceAudit.contentCompleteness.missingSafetyCritical
+    .map((f) => f.key)
+    .join(',');
+
+  useEffect(() => {
+    setSafetyAcknowledged(false);
+  }, [missingSafetyKey, draft.status]);
+
+  const publishCheck = useMemo(
+    () => canPublishMonograph({ ...draftWithFormulations, updatedByUid: 'preview' }),
+    [draftWithFormulations]
+  );
+
+  const requiresSafetyAcknowledgement =
+    draft.status === 'published' &&
+    governanceAudit.contentCompleteness.missingSafetyCritical.length > 0;
 
   const updateFieldStatements = (
     key: MonographStatementFieldKey,
@@ -116,28 +151,45 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
       setErrorMsg(`Cannot publish: ${publishCheck.reasons.join(' ')}`);
       return;
     }
+    if (draft.status === 'published' && !governanceAudit.schemaValidity.valid) {
+      setErrorMsg(
+        `Cannot publish: JSON schema validation failed (${governanceAudit.schemaValidity.errors.slice(0, 2).join('; ')}).`
+      );
+      return;
+    }
+    if (requiresSafetyAcknowledgement && !safetyAcknowledged) {
+      setErrorMsg(
+        `Explicit reviewer acknowledgement is required for the ${governanceAudit.contentCompleteness.missingSafetyCritical.length} missing safety-critical field(s) before publishing.`
+      );
+      return;
+    }
 
     setSaving(true);
     try {
       const slug = draft.slug.trim() || toSlug(draft.genericName);
       const id = draft.id.trim() || slug;
-      const formulations = formulationsInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const missingSafetyLabels = governanceAudit.contentCompleteness.missingSafetyCritical
+        .map((f) => f.label)
+        .join(', ');
+      const acknowledgementNote = requiresSafetyAcknowledgement
+        ? `Explicit reviewer acknowledgement (${draft.reviewerName || 'Clinical Reviewer'}) of ${governanceAudit.contentCompleteness.missingSafetyCritical.length} missing safety-critical field(s): ${missingSafetyLabels}.`
+        : '';
+      const combinedChangeSummary = [changeSummary.trim(), acknowledgementNote]
+        .filter(Boolean)
+        .join(' ');
 
       await saveDrugMonograph(
         {
           ...draft,
           id,
           slug,
-          formulations,
+          formulations: parsedFormulations,
           verificationStatus: draft.status,
         },
         {
           isNew: !initialMonograph,
           previousStatus: initialMonograph?.status,
-          changeSummary: changeSummary.trim() || undefined,
+          changeSummary: combinedChangeSummary || undefined,
         }
       );
       await onSaved();
@@ -170,13 +222,42 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
           </div>
         )}
 
+        {/* Live Clinical Content Completeness Strip */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-semibold text-foreground">
+              Content Completeness:{' '}
+              <span className="font-mono tabular-nums">
+                {governanceAudit.contentCompleteness.percentage}%
+              </span>
+            </span>
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {governanceAudit.contentCompleteness.populatedCount} populated ·{' '}
+              {governanceAudit.contentCompleteness.emptyCount} empty (of{' '}
+              {governanceAudit.contentCompleteness.totalCount})
+            </span>
+            <span className="text-muted-foreground">·</span>
+            <span className="text-muted-foreground">
+              Citations: <strong className="text-foreground">{governanceAudit.citationCompleteness.label}</strong>
+            </span>
+          </div>
+          {governanceAudit.contentCompleteness.missingSafetyCritical.length > 0 && (
+            <span className="inline-flex items-center gap-1 font-medium text-red-700 dark:text-red-400">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              {governanceAudit.contentCompleteness.missingSafetyCritical.length} safety-critical missing
+            </span>
+          )}
+        </div>
+
         <Tabs defaultValue="identity" className="w-full">
           <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="identity">Identity & Status</TabsTrigger>
             <TabsTrigger value="statements">Clinical Fields (29)</TabsTrigger>
             <TabsTrigger value="receptors">Receptors & CYP450</TabsTrigger>
             <TabsTrigger value="references">Monograph References</TabsTrigger>
-            <TabsTrigger value="audit">Verification Audit ({missingIssues.length})</TabsTrigger>
+            <TabsTrigger value="audit">
+              Completeness & Verification Audit ({governanceAudit.contentCompleteness.percentage}%)
+            </TabsTrigger>
           </TabsList>
 
           {/* Identity & Workflow Status */}
@@ -348,8 +429,8 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
 
             {activeStatements.length === 0 ? (
               <p className="rounded-md border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                No statements entered for this field yet. Click Add Cited Statement to enter
-                paraphrased textbook information.
+                <span className="font-medium text-foreground">{NO_REFERENCED_DATA_MESSAGE}.</span>{' '}
+                Click Add Cited Statement to enter paraphrased textbook information.
               </p>
             ) : (
               <div className="space-y-4">
@@ -871,10 +952,17 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
           </TabsContent>
 
           {/* Audit Tab */}
-          <TabsContent value="audit" className="space-y-3">
+          <TabsContent value="audit" className="space-y-4">
+            <CompletenessAuditPanel audit={governanceAudit} compact />
+
             <div className="rounded-md border border-border bg-muted/40 p-4 text-xs space-y-1.5">
               <p className="font-semibold text-foreground">
-                Publishing Gate Status: {publishCheck.allowed ? 'Ready to Publish' : 'Blocked'}
+                Publishing Gate Status:{' '}
+                {publishCheck.allowed && governanceAudit.schemaValidity.valid
+                  ? governanceAudit.contentCompleteness.missingSafetyCritical.length > 0
+                    ? 'Reviewer Safety-Critical Acknowledgement Required'
+                    : 'Ready to Publish'
+                  : 'Blocked'}
               </p>
               {!publishCheck.allowed && (
                 <ul className="list-disc pl-4 text-destructive space-y-1">
@@ -883,11 +971,24 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
                   ))}
                 </ul>
               )}
+              {!governanceAudit.schemaValidity.valid && (
+                <ul className="list-disc pl-4 text-destructive space-y-1">
+                  {governanceAudit.schemaValidity.errors.slice(0, 6).map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                </ul>
+              )}
             </div>
 
-            {missingIssues.length === 0 ? (
+            {governanceAudit.citationCompleteness.status === 'no_content' ? (
+              <p className="text-xs text-muted-foreground">
+                {NO_REFERENCED_DATA_MESSAGE} — no populated clinical statements are present for
+                citation auditing yet.
+              </p>
+            ) : missingIssues.length === 0 ? (
               <p className="text-xs text-teal-700 dark:text-teal-400">
-                All populated clinical statements have complete, permitted textbook citations.
+                All {governanceAudit.citationCompleteness.auditedItemCount} populated clinical
+                statement(s) have complete, permitted textbook citations.
               </p>
             ) : (
               <div className="space-y-2">
@@ -911,11 +1012,45 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
           </TabsContent>
         </Tabs>
 
+        {requiresSafetyAcknowledgement && (
+          <div className="mt-5 rounded-md border border-red-500/40 bg-red-50/40 p-3.5 text-xs dark:bg-red-950/20">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={safetyAcknowledged}
+                onChange={(e) => setSafetyAcknowledged(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-border accent-teal-700"
+              />
+              <span className="leading-relaxed text-foreground">
+                <strong className="text-red-700 dark:text-red-400">
+                  Explicit Safety-Critical Acknowledgement Required:
+                </strong>{' '}
+                I acknowledge that{' '}
+                <strong>
+                  {governanceAudit.contentCompleteness.missingSafetyCritical.length} safety-critical{' '}
+                  {governanceAudit.contentCompleteness.missingSafetyCritical.length === 1
+                    ? 'field is'
+                    : 'fields are'}
+                </strong>{' '}
+                currently empty (
+                {governanceAudit.contentCompleteness.missingSafetyCategories
+                  .map((c) => SAFETY_CRITICAL_CATEGORY_LABELS[c])
+                  .join(', ')}
+                ) and will display &ldquo;{NO_REFERENCED_DATA_MESSAGE}&rdquo; upon publication.
+              </span>
+            </label>
+          </div>
+        )}
+
         <div className="mt-6 flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="default" disabled={saving} onClick={() => void handleSave()}>
+          <Button
+            variant="default"
+            disabled={saving || (requiresSafetyAcknowledgement && !safetyAcknowledged)}
+            onClick={() => void handleSave()}
+          >
             {saving ? 'Saving...' : 'Save Monograph & Log Revision'}
           </Button>
         </div>

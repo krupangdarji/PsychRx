@@ -9,6 +9,7 @@ import {
   createEmptyMonographTemplate,
 } from '@/src/data/templates';
 import { saveClinicalEntry, saveDrugMonograph } from '@/src/lib/clinicalRepository';
+import { auditMonographCompleteness } from '@/src/lib/completenessAudit';
 import {
   bulkBundleSchema,
   clinicalEntryImportSchema,
@@ -192,6 +193,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
             verificationStatus: safeStatus,
           },
           {
+            isNew: !isDup,
             action: 'imported',
             changeSummary: `Imported via JSON studio (${safeStatus})`,
           }
@@ -433,6 +435,36 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
                   These records may be imported as Draft for reviewer completion, but cannot be
                   published until cited.
                 </p>
+              </div>
+            )}
+
+            {preview.parsedDrugs.length > 0 && (
+              <div className="rounded border border-border bg-card p-3 space-y-1.5">
+                <p className="font-semibold text-foreground">
+                  Clinical Content Completeness Preview (Distinct from Schema Validity)
+                </p>
+                <div className="space-y-1">
+                  {preview.parsedDrugs.slice(0, 6).map((d) => {
+                    const comp = auditMonographCompleteness(d);
+                    return (
+                      <div
+                        key={d.id || d.slug}
+                        className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="font-medium text-foreground">{d.genericName}</span>
+                        <span className="font-mono tabular-nums text-muted-foreground">
+                          {comp.percentage}% ({comp.populatedCount}/{comp.totalCount} populated ·{' '}
+                          {comp.emptyCount} empty)
+                          {comp.missingSafetyCritical.length > 0 ? (
+                            <span className="ml-1.5 font-sans font-semibold text-red-700 dark:text-red-400">
+                              · {comp.missingSafetyCritical.length} safety-critical missing
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

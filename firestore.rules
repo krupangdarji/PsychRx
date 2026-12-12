@@ -23,8 +23,14 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    // Authorized owner & clinical administrator (enforced server-side via Firebase Auth token)
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'krupangdarji@gmail.com';
+      return isVerifiedUser() && (
+        request.auth.uid == 'uv1Fo9z3IeSpM5Xma62q4LT7Qu92'
+        || ('email' in request.auth.token
+          && request.auth.token.email is string
+          && request.auth.token.email.lower() == 'krupangdarji@gmail.com')
+      );
     }
 
     function isAdmin() {
@@ -33,11 +39,11 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidSlug(slug) {
-      return slug is string && slug.size() >= 1 && slug.size() <= 128 && slug.matches('^[a-z0-9\\-]+$');
+      return slug is string && slug.size() >= 1 && slug.size() <= 128 && slug.matches('^[a-z0-9-]+$');
     }
 
     function isValidStatus(status) {
@@ -52,55 +58,44 @@ service cloud.firestore {
       return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
     }
 
-    function isValidObjectList(val, maxLen) {
+    function isOptionalObjectList(data, key, maxLen) {
+      let val = data.get(key, []);
       return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
     }
 
-    function isOptionalObjectList(data, key, maxLen) {
-      return !(key in data) || isValidObjectList(data[key], maxLen);
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
     // -------------------------------------------------------------------------
-    // Entity Validation Blueprints (Anti-Update-Gap)
+    // Entity Validation Blueprints (Anti-Update-Gap & Expression-Budget Safe)
     // -------------------------------------------------------------------------
-    function isValidMonographStatementLists(data) {
-      return isOptionalObjectList(data, 'mechanismOfAction', 30)
-        && isOptionalObjectList(data, 'approvedIndications', 30)
-        && isOptionalObjectList(data, 'offLabelIndications', 30)
-        && isOptionalObjectList(data, 'indicationSpecificDosage', 30)
-        && isOptionalObjectList(data, 'startingDose', 20)
-        && isOptionalObjectList(data, 'therapeuticDose', 20)
-        && isOptionalObjectList(data, 'maximumDose', 20)
-        && isOptionalObjectList(data, 'titration', 20)
-        && isOptionalObjectList(data, 'pharmacokinetics', 30)
-        && isOptionalObjectList(data, 'halfLife', 20)
-        && isOptionalObjectList(data, 'metabolism', 20)
-        && isOptionalObjectList(data, 'activeMetabolites', 20)
-        && isOptionalObjectList(data, 'commonAdverseEffects', 40)
-        && isOptionalObjectList(data, 'seriousAdverseEffects', 40)
-        && isOptionalObjectList(data, 'contraindications', 30)
-        && isOptionalObjectList(data, 'precautions', 30)
-        && isOptionalObjectList(data, 'drugInteractions', 50)
-        && isOptionalObjectList(data, 'pregnancyAndLactation', 20)
-        && isOptionalObjectList(data, 'pediatricConsiderations', 20)
-        && isOptionalObjectList(data, 'geriatricConsiderations', 20)
-        && isOptionalObjectList(data, 'renalImpairment', 20)
-        && isOptionalObjectList(data, 'hepaticImpairment', 20)
-        && isOptionalObjectList(data, 'cardiacConsiderations', 20)
-        && isOptionalObjectList(data, 'seizureConsiderations', 20)
-        && isOptionalObjectList(data, 'baselineMonitoring', 30)
-        && isOptionalObjectList(data, 'followUpMonitoring', 30)
-        && isOptionalObjectList(data, 'switchingConsiderations', 30)
-        && isOptionalObjectList(data, 'deprescribingConsiderations', 30)
-        && isOptionalObjectList(data, 'clinicalPearls', 30);
+    function isValidMonographStatementLists(d) {
+      return d.get('mechanismOfAction', []) is list
+        && d.get('approvedIndications', []) is list
+        && d.get('offLabelIndications', []) is list
+        && d.get('indicationSpecificDosage', []) is list
+        && d.get('startingDose', []) is list
+        && d.get('therapeuticDose', []) is list
+        && d.get('maximumDose', []) is list
+        && d.get('titration', []) is list
+        && d.get('pharmacokinetics', []) is list
+        && d.get('halfLife', []) is list
+        && d.get('metabolism', []) is list
+        && d.get('activeMetabolites', []) is list
+        && d.get('commonAdverseEffects', []) is list
+        && d.get('seriousAdverseEffects', []) is list
+        && d.get('contraindications', []) is list
+        && d.get('precautions', []) is list
+        && d.get('drugInteractions', []) is list
+        && d.get('pregnancyAndLactation', []) is list
+        && d.get('pediatricConsiderations', []) is list
+        && d.get('geriatricConsiderations', []) is list
+        && d.get('renalImpairment', []) is list
+        && d.get('hepaticImpairment', []) is list
+        && d.get('cardiacConsiderations', []) is list
+        && d.get('seizureConsiderations', []) is list
+        && d.get('baselineMonitoring', []) is list
+        && d.get('followUpMonitoring', []) is list
+        && d.get('switchingConsiderations', []) is list
+        && d.get('deprescribingConsiderations', []) is list
+        && d.get('clinicalPearls', []) is list;
     }
 
     function isValidDrugMonograph(data) {
@@ -136,7 +131,7 @@ service cloud.firestore {
         && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
         && (!('lastReviewedDate' in data) || (data.lastReviewedDate is string && data.lastReviewedDate.size() <= 40))
         && (!('halfLifeHoursNumeric' in data) || data.halfLifeHoursNumeric == null || data.halfLifeHoursNumeric is number)
-        && (!('interoperabilityCodes' in data) || data.interoperabilityCodes is map)
+        && (!('interoperabilityCodes' in data) || data.interoperabilityCodes == null || data.interoperabilityCodes is map)
         && isValidStatus(data.status)
         && isValidStatus(data.verificationStatus)
         && data.status == data.verificationStatus
@@ -170,7 +165,7 @@ service cloud.firestore {
         && (!('relatedDrugSlugs' in data) || isValidStringList(data.relatedDrugSlugs, 50))
         && isOptionalObjectList(data, 'statements', 60)
         && isOptionalObjectList(data, 'references', 60)
-        && (!('metadata' in data) || data.metadata is map)
+        && (!('metadata' in data) || data.metadata == null || data.metadata is map)
         && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
         && (!('lastReviewedDate' in data) || (data.lastReviewedDate is string && data.lastReviewedDate.size() <= 40))
         && isValidStatus(data.status)
@@ -255,63 +250,63 @@ service cloud.firestore {
 
     match /drugs/{drugId} {
       allow get: if isValidId(drugId)
-        && (isAdmin() || (resource != null && existing().status == 'published'));
+        && (isAdmin() || (resource != null && resource.data.status == 'published'));
       allow list: if resource.data.status == 'published' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(drugId)
-        && isValidDrugMonograph(incoming())
-        && incoming().id == drugId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isValidDrugMonograph(request.resource.data)
+        && request.resource.data.id == drugId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow update: if isVerifiedUser()
         && isValidId(drugId)
-        && isValidDrugMonograph(incoming())
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && isValidDrugMonograph(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(drugId) && isAdmin();
     }
 
     match /clinical_entries/{entryId} {
       allow get: if isValidId(entryId)
-        && (isAdmin() || (resource != null && existing().status == 'published'));
+        && (isAdmin() || (resource != null && resource.data.status == 'published'));
       allow list: if resource.data.status == 'published' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(entryId)
-        && isValidClinicalEntry(incoming())
-        && incoming().id == entryId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isValidClinicalEntry(request.resource.data)
+        && request.resource.data.id == entryId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow update: if isVerifiedUser()
         && isValidId(entryId)
-        && isValidClinicalEntry(incoming())
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && isValidClinicalEntry(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(entryId) && isAdmin();
     }
 
     match /textbooks/{textbookId} {
       allow get: if isValidId(textbookId)
-        && (isAdmin() || (resource != null && existing().status == 'published'));
+        && (isAdmin() || (resource != null && resource.data.status == 'published'));
       allow list: if resource.data.status == 'published' || isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(textbookId)
-        && isValidTextbook(incoming())
-        && incoming().id == textbookId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isValidTextbook(request.resource.data)
+        && request.resource.data.id == textbookId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow update: if isVerifiedUser()
         && isValidId(textbookId)
-        && isValidTextbook(incoming())
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && isValidTextbook(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(textbookId) && isAdmin();
     }
@@ -322,9 +317,9 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(revisionId)
-        && isValidRevision(incoming())
-        && incoming().id == revisionId
-        && incoming().createdAt == request.time
+        && isValidRevision(request.resource.data)
+        && request.resource.data.id == revisionId
+        && request.resource.data.createdAt == request.time
         && isAdmin();
       allow update: if false;
       allow delete: if false;
@@ -336,17 +331,17 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && isAdmin();
       allow create: if isOwner(userId)
         && isValidId(userId)
-        && isValidUserPreferences(incoming())
-        && incoming().uid == userId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && isValidUserPreferences(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
       allow update: if isOwner(userId)
         && isValidId(userId)
-        && isValidUserPreferences(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
+        && isValidUserPreferences(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'displayName', 'favourites', 'recentlyViewed', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -358,9 +353,9 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(userId)
-        && isValidAdminRole(incoming())
-        && incoming().uid == userId
-        && incoming().createdAt == request.time
+        && isValidAdminRole(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.createdAt == request.time
         && isAdmin();
       allow update: if false;
       allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();

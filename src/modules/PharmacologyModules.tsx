@@ -9,7 +9,11 @@ import {
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
-import { PENDING_REFERENCE_MESSAGE } from '@/src/data/permittedTextbooks';
+import {
+  NO_REFERENCED_DATA_MESSAGE,
+  PENDING_REFERENCE_MESSAGE,
+} from '@/src/data/permittedTextbooks';
+import { formatReceptorAction } from '@/src/lib/clinicalFormatters';
 import type { DrugMonograph } from '@/src/types/clinical';
 
 /* ============================================================================
@@ -61,7 +65,8 @@ export const ReceptorExplorerModule: React.FC<{ onSelectDrug: (id: string) => vo
       (r) =>
         r.receptor.toLowerCase().includes(q) ||
         r.drugName.toLowerCase().includes(q) ||
-        r.action.toLowerCase().includes(q)
+        r.action.toLowerCase().includes(q) ||
+        formatReceptorAction(r.action).toLowerCase().includes(q)
     );
   }, [rows, receptorFilter]);
 
@@ -135,11 +140,11 @@ export const ReceptorExplorerModule: React.FC<{ onSelectDrug: (id: string) => vo
                       <td className="px-4 py-3 font-mono font-semibold text-foreground">
                         {row.receptor}
                       </td>
-                      <td className="px-4 py-3 capitalize text-foreground">
-                        {row.action.replace('_', ' ')}
+                      <td className="px-4 py-3 text-foreground">
+                        {formatReceptorAction(row.action)}
                       </td>
                       <td className="px-4 py-3 text-foreground">
-                        {row.affinitySummary || PENDING_REFERENCE_MESSAGE}
+                        {row.affinitySummary || NO_REFERENCED_DATA_MESSAGE}
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">
                         {row.clinicalCorrelate || '—'}
@@ -178,14 +183,14 @@ export const ReceptorExplorerModule: React.FC<{ onSelectDrug: (id: string) => vo
 ============================================================================ */
 const COMPARE_ROWS: Array<{ label: string; extract: (d: DrugMonograph) => string }> = [
   { label: 'Drug Class', extract: (d) => [d.drugClass, d.subClass].filter(Boolean).join(' / ') },
-  { label: 'Formulations', extract: (d) => d.formulations.join(', ') || PENDING_REFERENCE_MESSAGE },
+  { label: 'Formulations', extract: (d) => d.formulations.join(', ') || NO_REFERENCED_DATA_MESSAGE },
   {
     label: 'Mechanism of Action',
-    extract: (d) => d.mechanismOfAction.map((s) => s.text).join(' • ') || PENDING_REFERENCE_MESSAGE,
+    extract: (d) => d.mechanismOfAction.map((s) => s.text).join(' • ') || NO_REFERENCED_DATA_MESSAGE,
   },
   {
     label: 'Approved Indications',
-    extract: (d) => d.approvedIndications.map((s) => s.text).join(' • ') || PENDING_REFERENCE_MESSAGE,
+    extract: (d) => d.approvedIndications.map((s) => s.text).join(' • ') || NO_REFERENCED_DATA_MESSAGE,
   },
   {
     label: 'Starting / Therapeutic / Max Dose',
@@ -195,7 +200,7 @@ const COMPARE_ROWS: Array<{ label: string; extract: (d: DrugMonograph) => string
         d.therapeuticDose[0]?.text && `Target: ${d.therapeuticDose[0].text}`,
         d.maximumDose[0]?.text && `Max: ${d.maximumDose[0].text}`,
       ].filter(Boolean);
-      return parts.length > 0 ? parts.join(' | ') : PENDING_REFERENCE_MESSAGE;
+      return parts.length > 0 ? parts.join(' | ') : NO_REFERENCED_DATA_MESSAGE;
     },
   },
   {
@@ -205,23 +210,27 @@ const COMPARE_ROWS: Array<{ label: string; extract: (d: DrugMonograph) => string
         d.halfLife[0]?.text && `t½: ${d.halfLife[0].text}`,
         d.metabolism[0]?.text && `Metabolism: ${d.metabolism[0].text}`,
       ].filter(Boolean);
-      return parts.length > 0 ? parts.join(' | ') : PENDING_REFERENCE_MESSAGE;
+      return parts.length > 0 ? parts.join(' | ') : NO_REFERENCED_DATA_MESSAGE;
     },
   },
   {
     label: 'Receptor Activity',
     extract: (d) =>
       d.receptorActivity.length > 0
-        ? d.receptorActivity.map((r) => `${r.receptor} (${r.action})`).join(', ')
-        : PENDING_REFERENCE_MESSAGE,
+        ? d.receptorActivity
+            .map((r) => `${r.receptor} (${formatReceptorAction(r.action)})`)
+            .join(', ')
+        : NO_REFERENCED_DATA_MESSAGE,
   },
   {
     label: 'Serious Adverse Effects',
-    extract: (d) => d.seriousAdverseEffects.map((s) => s.text).join(' • ') || PENDING_REFERENCE_MESSAGE,
+    extract: (d) =>
+      d.seriousAdverseEffects.map((s) => s.text).join(' • ') || NO_REFERENCED_DATA_MESSAGE,
   },
   {
     label: 'Pregnancy & Lactation',
-    extract: (d) => d.pregnancyAndLactation.map((s) => s.text).join(' • ') || PENDING_REFERENCE_MESSAGE,
+    extract: (d) =>
+      d.pregnancyAndLactation.map((s) => s.text).join(' • ') || NO_REFERENCED_DATA_MESSAGE,
   },
   {
     label: 'Renal / Hepatic / Cardiac',
@@ -231,12 +240,13 @@ const COMPARE_ROWS: Array<{ label: string; extract: (d: DrugMonograph) => string
         d.hepaticImpairment[0]?.text && `Hepatic: ${d.hepaticImpairment[0].text}`,
         d.cardiacConsiderations[0]?.text && `Cardiac: ${d.cardiacConsiderations[0].text}`,
       ].filter(Boolean);
-      return parts.length > 0 ? parts.join(' | ') : PENDING_REFERENCE_MESSAGE;
+      return parts.length > 0 ? parts.join(' | ') : NO_REFERENCED_DATA_MESSAGE;
     },
   },
   {
     label: 'Baseline Monitoring',
-    extract: (d) => d.baselineMonitoring.map((s) => s.text).join(' • ') || PENDING_REFERENCE_MESSAGE,
+    extract: (d) =>
+      d.baselineMonitoring.map((s) => s.text).join(' • ') || NO_REFERENCED_DATA_MESSAGE,
   },
 ];
 

@@ -9,7 +9,7 @@ import { DrugMonographView } from '@/src/components/clinical/DrugMonographView';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
-import { PENDING_REFERENCE_MESSAGE } from '@/src/data/permittedTextbooks';
+import { NO_REFERENCED_DATA_MESSAGE } from '@/src/data/permittedTextbooks';
 import type { NavRoute } from '@/src/types/navigation';
 
 interface DrugDirectoryModuleProps {
@@ -180,7 +180,7 @@ export const DrugDirectoryModule: React.FC<DrugDirectoryModuleProps> = ({
                     <td className="px-4 py-3 text-xs text-muted-foreground max-w-xs truncate">
                       {drug.formulations.length > 0
                         ? drug.formulations.join(', ')
-                        : PENDING_REFERENCE_MESSAGE}
+                        : NO_REFERENCED_DATA_MESSAGE}
                     </td>
                     <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
                       <StatusText status={drug.verificationStatus} /> ·{' '}

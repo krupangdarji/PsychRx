@@ -12,6 +12,7 @@ import { Button } from '@/src/components/ui/button';
 import {
   CLINICAL_DISCLAIMER,
   EMPTY_STATE_MESSAGE,
+  NO_REFERENCED_DATA_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
 import { cn } from '@/src/lib/utils';
@@ -174,7 +175,7 @@ export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation
 export const ClinicalStatementsList: React.FC<{
   statements: ClinicalStatement[];
   emptyText?: string;
-}> = ({ statements, emptyText = PENDING_REFERENCE_MESSAGE }) => {
+}> = ({ statements, emptyText = NO_REFERENCED_DATA_MESSAGE }) => {
   const [openRefId, setOpenRefId] = useState<string | null>(null);
 
   if (!statements || statements.length === 0) {

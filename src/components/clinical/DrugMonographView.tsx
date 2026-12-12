@@ -17,7 +17,15 @@ import {
 import { Button } from '@/src/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { useClinical } from '@/src/context/ClinicalContext';
-import { PENDING_REFERENCE_MESSAGE } from '@/src/data/permittedTextbooks';
+import {
+  NO_REFERENCED_DATA_MESSAGE,
+  PENDING_REFERENCE_MESSAGE,
+} from '@/src/data/permittedTextbooks';
+import {
+  formatCypRole,
+  formatCypStrength,
+  formatReceptorAction,
+} from '@/src/lib/clinicalFormatters';
 import { MONOGRAPH_STATEMENT_FIELDS, type DrugMonograph } from '@/src/types/clinical';
 
 interface DrugMonographViewProps {
@@ -132,7 +140,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
             <p className="mt-1 font-medium text-foreground">
               {drug.formulations && drug.formulations.length > 0
                 ? drug.formulations.join(', ')
-                : PENDING_REFERENCE_MESSAGE}
+                : NO_REFERENCED_DATA_MESSAGE}
             </p>
           </div>
           <div>
@@ -204,11 +212,11 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                         <td className="px-3.5 py-2.5 font-mono font-medium text-foreground">
                           {r.receptor}
                         </td>
-                        <td className="px-3.5 py-2.5 capitalize text-foreground">
-                          {r.action.replace('_', ' ')}
+                        <td className="px-3.5 py-2.5 text-foreground">
+                          {formatReceptorAction(r.action)}
                         </td>
                         <td className="px-3.5 py-2.5 text-foreground">
-                          {r.affinitySummary || PENDING_REFERENCE_MESSAGE}
+                          {r.affinitySummary || NO_REFERENCED_DATA_MESSAGE}
                         </td>
                         <td className="px-3.5 py-2.5 text-muted-foreground">
                           {r.clinicalCorrelate || '—'}
@@ -222,7 +230,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground italic">{PENDING_REFERENCE_MESSAGE}</p>
+              <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
             )}
           </section>
 
@@ -248,9 +256,9 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                         <td className="px-3.5 py-2.5 font-mono font-medium text-foreground">
                           {c.enzyme}
                         </td>
-                        <td className="px-3.5 py-2.5 capitalize text-foreground">{c.role}</td>
-                        <td className="px-3.5 py-2.5 capitalize text-muted-foreground">
-                          {c.strength}
+                        <td className="px-3.5 py-2.5 text-foreground">{formatCypRole(c.role)}</td>
+                        <td className="px-3.5 py-2.5 text-muted-foreground">
+                          {formatCypStrength(c.strength)}
                         </td>
                         <td className="px-3.5 py-2.5 text-muted-foreground">
                           {c.clinicalNote || '—'}
@@ -261,7 +269,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground italic">{PENDING_REFERENCE_MESSAGE}</p>
+              <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
             )}
           </section>
         </TabsContent>
@@ -290,7 +298,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
             {drug.references && drug.references.length > 0 ? (
               drug.references.map((citation) => <CitationRow key={citation.id} citation={citation} />)
             ) : (
-              <p className="text-sm text-muted-foreground italic">{PENDING_REFERENCE_MESSAGE}</p>
+              <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
             )}
           </div>
         </TabsContent>

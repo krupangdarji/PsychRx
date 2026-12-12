@@ -8,8 +8,10 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { CompletenessAuditPanel } from '@/src/components/clinical/CompletenessAuditPanel';
 import { StatusText } from '@/src/components/clinical/ClinicalShared';
 import { Button } from '@/src/components/ui/button';
 import {
@@ -32,10 +34,10 @@ import {
   saveTextbookRecord,
 } from '@/src/lib/clinicalRepository';
 import {
-  canPublishMonograph,
-  detectMissingReferences,
-  toSlug,
-} from '@/src/lib/validation';
+  auditMonographGovernance,
+  SAFETY_CRITICAL_CATEGORY_LABELS,
+} from '@/src/lib/completenessAudit';
+import { canPublishMonograph, toSlug } from '@/src/lib/validation';
 import { AdminImportExportPanel } from '@/src/modules/admin/AdminImportExportPanel';
 import { MonographEditorDialog } from '@/src/modules/admin/MonographEditorDialog';
 import type {
@@ -77,6 +79,10 @@ export const AdminStudioModule: React.FC = () => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingDrug, setEditingDrug] = useState<DrugMonograph | null>(null);
   const [confirmDeleteDrug, setConfirmDeleteDrug] = useState<DrugMonograph | null>(null);
+  const [auditingDrug, setAuditingDrug] = useState<DrugMonograph | null>(null);
+  const [pendingPublishDrug, setPendingPublishDrug] = useState<DrugMonograph | null>(null);
+  const [safetyAcknowledged, setSafetyAcknowledged] = useState(false);
+  const [publishingConfirmed, setPublishingConfirmed] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   // Quick Clinical Entry editor state
@@ -142,15 +148,11 @@ export const AdminStudioModule: React.FC = () => {
     );
   }
 
-  const handleStatusTransition = async (drug: DrugMonograph, nextStatus: ContentStatus) => {
-    setActionNotice(null);
-    if (nextStatus === 'published') {
-      const check = canPublishMonograph(drug);
-      if (!check.allowed) {
-        setActionNotice(`Publishing blocked for ${drug.genericName}: ${check.reasons.join(' ')}`);
-        return;
-      }
-    }
+  const executeStatusTransition = async (
+    drug: DrugMonograph,
+    nextStatus: ContentStatus,
+    changeSummaryOverride?: string
+  ) => {
     await saveDrugMonograph(
       {
         ...drug,
@@ -162,11 +164,69 @@ export const AdminStudioModule: React.FC = () => {
       {
         action: 'status_changed',
         previousStatus: drug.status,
-        changeSummary: `Status changed from ${drug.status} to ${nextStatus}`,
+        changeSummary:
+          changeSummaryOverride || `Status changed from ${drug.status} to ${nextStatus}`,
       }
     );
     await refreshData();
     setActionNotice(`Updated "${drug.genericName}" status to ${nextStatus}.`);
+  };
+
+  const handleStatusTransition = async (drug: DrugMonograph, nextStatus: ContentStatus) => {
+    setActionNotice(null);
+    if (nextStatus === 'published') {
+      const check = canPublishMonograph(drug);
+      if (!check.allowed) {
+        setActionNotice(`Publishing blocked for ${drug.genericName}: ${check.reasons.join(' ')}`);
+        return;
+      }
+      const audit = auditMonographGovernance(drug);
+      if (!audit.schemaValidity.valid) {
+        setActionNotice(
+          `Publishing blocked for ${drug.genericName}: JSON schema validation failed (${audit.schemaValidity.errorCount} error(s)).`
+        );
+        return;
+      }
+      if (audit.contentCompleteness.missingSafetyCritical.length > 0) {
+        setSafetyAcknowledged(false);
+        setPendingPublishDrug(drug);
+        return;
+      }
+    }
+    try {
+      await executeStatusTransition(drug, nextStatus);
+    } catch (err) {
+      setActionNotice(
+        `Status update failed for ${drug.genericName}: ${err instanceof Error ? err.message : 'Unable to save status.'}`
+      );
+    }
+  };
+
+  const handleConfirmPublishWithAcknowledgement = async () => {
+    if (!pendingPublishDrug || !safetyAcknowledged) return;
+    setPublishingConfirmed(true);
+    setActionNotice(null);
+    try {
+      const audit = auditMonographGovernance(pendingPublishDrug);
+      const missingLabels = audit.contentCompleteness.missingSafetyCritical
+        .map((f) => f.label)
+        .join(', ');
+      const reviewerLabel =
+        pendingPublishDrug.reviewerName || user.displayName || user.email || 'Dr. Krupang Darji';
+      await executeStatusTransition(
+        pendingPublishDrug,
+        'published',
+        `Published with explicit reviewer acknowledgement (${reviewerLabel}) of ${audit.contentCompleteness.missingSafetyCritical.length} missing safety-critical field(s): ${missingLabels}`
+      );
+      setPendingPublishDrug(null);
+      setSafetyAcknowledged(false);
+    } catch (err) {
+      setActionNotice(
+        `Publishing failed: ${err instanceof Error ? err.message : 'Unable to publish monograph.'}`
+      );
+    } finally {
+      setPublishingConfirmed(false);
+    }
   };
 
   const openNewEntryModal = () => {
@@ -342,38 +402,90 @@ export const AdminStudioModule: React.FC = () => {
                 <thead className="border-b border-border bg-muted/50 text-muted-foreground">
                   <tr>
                     <th className="px-4 py-3 font-medium">Medication</th>
-                    <th className="px-4 py-3 font-medium">Status</th>
-                    <th className="px-4 py-3 font-medium">Reference Audit</th>
+                    <th className="px-4 py-3 font-medium">Verification</th>
+                    <th className="px-4 py-3 font-medium">Citation Audit</th>
+                    <th className="px-4 py-3 font-medium">Content Completeness</th>
                     <th className="px-4 py-3 font-medium">Reviewer / Date</th>
                     <th className="px-4 py-3 font-medium text-right">Workflow Controls</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filteredDrugs.map((drug) => {
-                    const missingCount = detectMissingReferences(drug).length;
+                    const audit = auditMonographGovernance(drug);
+                    const { citationCompleteness, contentCompleteness, schemaValidity } = audit;
+                    const missingSafetyCount = contentCompleteness.missingSafetyCritical.length;
                     return (
                       <tr key={drug.id} className="hover:bg-muted/20">
                         <td className="px-4 py-3">
                           <p className="font-semibold text-foreground">{drug.genericName}</p>
                           <p className="text-muted-foreground">
                             {drug.drugClass} · v{drug.version}
+                            {!schemaValidity.valid ? ' · Schema invalid' : ''}
                           </p>
                         </td>
                         <td className="px-4 py-3">
                           <StatusText status={drug.status} />
                         </td>
                         <td className="px-4 py-3">
-                          {missingCount === 0 ? (
+                          {citationCompleteness.status === 'complete' ? (
                             <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Citations complete
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                              {citationCompleteness.label}
+                            </span>
+                          ) : citationCompleteness.status === 'no_content' ? (
+                            <span className="text-muted-foreground">
+                              {citationCompleteness.label}
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-                              <AlertTriangle className="h-3.5 w-3.5" />
-                              {missingCount} reference flag(s)
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              {citationCompleteness.label}
                             </span>
                           )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => setAuditingDrug(drug)}
+                            className="group text-left space-y-1 cursor-pointer"
+                            title="Inspect Clinical Content Completeness Audit"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-semibold tabular-nums text-foreground group-hover:text-teal-700 dark:group-hover:text-teal-400">
+                                {contentCompleteness.percentage}%
+                              </span>
+                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                ({contentCompleteness.populatedCount}/{contentCompleteness.totalCount} populated ·{' '}
+                                {contentCompleteness.emptyCount} empty)
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-32 overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={
+                                  missingSafetyCount > 0
+                                    ? 'h-full bg-amber-600 dark:bg-amber-400'
+                                    : contentCompleteness.percentage >= 80
+                                      ? 'h-full bg-teal-600 dark:bg-teal-400'
+                                      : 'h-full bg-slate-500 dark:bg-slate-400'
+                                }
+                                style={{ width: `${contentCompleteness.percentage}%` }}
+                              />
+                            </div>
+                            {missingSafetyCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 dark:text-red-400">
+                                <ShieldAlert className="h-3 w-3 shrink-0" />
+                                {missingSafetyCount} safety-critical missing · Audit
+                              </span>
+                            ) : contentCompleteness.emptyCount > 0 ? (
+                              <span className="text-[11px] text-muted-foreground underline-offset-2 group-hover:underline">
+                                View {contentCompleteness.emptyCount} missing sections
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-teal-700 dark:text-teal-400">
+                                All sections populated
+                              </span>
+                            )}
+                          </button>
                         </td>
                         <td className="px-4 py-3 text-muted-foreground">
                           {drug.reviewerName || 'Unassigned'} ·{' '}
@@ -626,6 +738,129 @@ export const AdminStudioModule: React.FC = () => {
               Delete Monograph
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Clinical Content Completeness & Four-Pillar Governance Audit Dialog */}
+      <Dialog open={Boolean(auditingDrug)} onOpenChange={(o) => !o && setAuditingDrug(null)}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Clinical Content Completeness Audit — {auditingDrug?.genericName}
+            </DialogTitle>
+            <DialogDescription>
+              Distinguishes JSON schema validity, textbook citation completeness, clinical content
+              completeness, and clinical reviewer verification.
+            </DialogDescription>
+          </DialogHeader>
+          {auditingDrug && (
+            <div className="space-y-4">
+              <CompletenessAuditPanel audit={auditMonographGovernance(auditingDrug)} />
+              <div className="flex justify-end gap-2 border-t border-border pt-4">
+                <Button variant="outline" size="sm" onClick={() => setAuditingDrug(null)}>
+                  Close
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => {
+                    const target = auditingDrug;
+                    setAuditingDrug(null);
+                    setEditingDrug(target);
+                    setEditorOpen(true);
+                  }}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Edit Monograph
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Explicit Reviewer Acknowledgement Gate for Missing Safety-Critical Information */}
+      <Dialog
+        open={Boolean(pendingPublishDrug)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setPendingPublishDrug(null);
+            setSafetyAcknowledged(false);
+          }
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-red-700 dark:text-red-400">
+              <ShieldAlert className="h-5 w-5 shrink-0" />
+              Safety-Critical Completeness Acknowledgement Required
+            </DialogTitle>
+            <DialogDescription>
+              {pendingPublishDrug?.genericName} is missing verified textbook entries in one or more
+              safety-critical clinical domains. Empty clinical fields will display &ldquo;No
+              referenced data available&rdquo; to clinicians.
+            </DialogDescription>
+          </DialogHeader>
+          {pendingPublishDrug && (() => {
+            const audit = auditMonographGovernance(pendingPublishDrug);
+            const reviewerLabel =
+              pendingPublishDrug.reviewerName || user.displayName || user.email || 'Dr. Krupang Darji';
+            return (
+              <div className="space-y-4 text-xs">
+                <CompletenessAuditPanel audit={audit} compact />
+                <div className="rounded-md border border-red-500/40 bg-red-50/40 p-3.5 dark:bg-red-950/20">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={safetyAcknowledged}
+                      onChange={(e) => setSafetyAcknowledged(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-border accent-teal-700"
+                    />
+                    <span className="leading-relaxed text-foreground">
+                      I, <strong>{reviewerLabel}</strong>, confirm that I have reviewed the{' '}
+                      <strong>
+                        {audit.contentCompleteness.missingSafetyCritical.length} missing
+                        safety-critical{' '}
+                        {audit.contentCompleteness.missingSafetyCritical.length === 1
+                          ? 'field'
+                          : 'fields'}
+                      </strong>{' '}
+                      (
+                      {audit.contentCompleteness.missingSafetyCategories
+                        .map((c) => SAFETY_CRITICAL_CATEGORY_LABELS[c])
+                        .join(', ')}
+                      ) and explicitly acknowledge publishing this monograph at{' '}
+                      <span className="font-mono font-semibold">
+                        {audit.contentCompleteness.percentage}%
+                      </span>{' '}
+                      clinical content completeness. This acknowledgement will be recorded in the
+                      immutable revision audit trail.
+                    </span>
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setPendingPublishDrug(null);
+                      setSafetyAcknowledged(false);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="accent"
+                    size="sm"
+                    disabled={!safetyAcknowledged || publishingConfirmed}
+                    onClick={() => void handleConfirmPublishWithAcknowledgement()}
+                  >
+                    {publishingConfirmed ? 'Publishing...' : 'Acknowledge & Publish Monograph'}
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
