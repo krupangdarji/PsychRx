@@ -20,8 +20,8 @@ const QUICK_MODULES: Array<{ route: NavRoute; label: string; keywords: string }>
   { route: 'switching', label: 'Drug Switching & Cross-Tapering', keywords: 'switch taper cross' },
   { route: 'interactions', label: 'Drug Interaction Database', keywords: 'interactions contraindications' },
   { route: 'cyp450', label: 'CYP450 Enzyme Explorer', keywords: 'cyp2d6 cyp3a4 cyp1a2 inhibitor inducer' },
-  { route: 'special-populations', label: 'Special Population Prescribing', keywords: 'pregnancy lactation pediatric geriatric renal hepatic cardiac seizure' },
-  { route: 'comorbidities', label: 'Medical Comorbidities', keywords: 'physical health medical comorbidity' },
+  { route: 'special-populations', label: 'Special Population Prescribing', keywords: 'pregnancy lactation pediatric geriatric' },
+  { route: 'comorbidities', label: 'Medical Comorbidities', keywords: 'physical health medical comorbidity renal hepatic cardiac seizure' },
   { route: 'monitoring', label: 'Medication Monitoring', keywords: 'baseline followup labs ecg' },
   { route: 'adverse-effects', label: 'Adverse-Effect Management', keywords: 'side effects toxicity' },
   { route: 'visualizations', label: 'Psychopharmacology Visualizations', keywords: 'charts graphs recharts' },
@@ -29,7 +29,7 @@ const QUICK_MODULES: Array<{ route: NavRoute; label: string; keywords: string }>
   { route: 'deprescribing', label: 'Deprescribing & Withdrawal', keywords: 'taper withdrawal discontinuation' },
   { route: 'references', label: 'Textbook Reference Library', keywords: 'stahl maudsley kaplan goodman apa' },
   { route: 'saved', label: 'Favourites & Recently Viewed', keywords: 'bookmarks recent saved' },
-  { route: 'admin', label: 'Admin Content Review Studio', keywords: 'import json verify publish review' },
+  { route: 'admin', label: 'Admin Content Review Studio', keywords: 'import json verify publish review coverage' },
 ];
 
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
@@ -59,7 +59,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         (d) =>
           !q ||
           d.genericName.toLowerCase().includes(q) ||
-          d.drugClass.toLowerCase().includes(q)
+          d.drugClass.toLowerCase().includes(q) ||
+          (d.subClass || '').toLowerCase().includes(q) ||
+          (d.receptorActivity || []).some((r) => r.receptor.toLowerCase().includes(q)) ||
+          (d.cypProfile || []).some((c) => c.enzyme.toLowerCase().includes(q))
       )
       .slice(0, 8);
 

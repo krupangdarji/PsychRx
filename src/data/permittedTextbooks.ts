@@ -121,6 +121,9 @@ export const PERMITTED_TEXTBOOK_TITLES = PERMITTED_TEXTBOOKS_REGISTRY.map((t) =>
 export const EMPTY_STATE_MESSAGE = 'Clinical content awaiting textbook verification.';
 export const PENDING_REFERENCE_MESSAGE = 'Textbook reference pending.';
 export const NO_REFERENCED_DATA_MESSAGE = 'No referenced data available';
+export const VERIFIED_DATA_UNAVAILABLE_MESSAGE = 'Verified clinical data unavailable.';
+export const MISSING_DATA_RISK_NOTICE =
+  'Missing or unavailable clinical information does not imply absence of clinical risk.';
 
 export const CLINICAL_DISCLAIMER =
   'PsychRx is a structured clinical reference toolkit intended for qualified psychiatrists, psychiatry residents, medical officers, and supervised medical trainees. It is not an autonomous prescribing system and does not generate patient-specific prescriptions or automatic medication change orders. All clinical decisions require independent professional judgment, complete patient assessment, and adherence to current regulatory labeling and local prescribing standards.';

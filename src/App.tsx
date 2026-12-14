@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
 import { AppShell } from '@/src/components/layout/AppShell';
 import { GlobalSearchModal } from '@/src/components/layout/GlobalSearchModal';
@@ -32,11 +32,24 @@ import {
 import type { NavRoute } from '@/src/types/navigation';
 
 const PsychRxWorkspace: React.FC = () => {
-  const { loading } = useClinical();
+  const { loading, publishedDrugs } = useClinical();
   const [route, setRoute] = useState<NavRoute>('overview');
   const [selectedDrugId, setSelectedDrugId] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
+
+  // Automatic synchronization: prune any drug selection or comparison slot if a monograph is unpublished or removed
+  useEffect(() => {
+    if (loading) return;
+    const publishedSet = new Set(publishedDrugs.map((d) => d.id));
+    if (selectedDrugId && !publishedSet.has(selectedDrugId)) {
+      setSelectedDrugId(null);
+    }
+    setCompareIds((prev) => {
+      const next = prev.filter((id) => publishedSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [loading, publishedDrugs, selectedDrugId]);
 
   const openDrugMonograph = (drugId: string) => {
     setSelectedDrugId(drugId);
@@ -97,10 +110,11 @@ const PsychRxWorkspace: React.FC = () => {
           <MedicationComparisonModule
             initialSelectedIds={compareIds}
             onUpdateSelectedIds={setCompareIds}
+            onSelectDrug={openDrugMonograph}
           />
         );
       case 'dose-equivalence':
-        return <DoseEquivalenceModule />;
+        return <DoseEquivalenceModule onSelectDrug={openDrugMonograph} />;
       case 'switching':
         return <DrugSwitchingModule onSelectDrug={openDrugMonograph} />;
       case 'interactions':
@@ -110,7 +124,7 @@ const PsychRxWorkspace: React.FC = () => {
       case 'special-populations':
         return <SpecialPopulationsModule onSelectDrug={openDrugMonograph} />;
       case 'comorbidities':
-        return <MedicalComorbiditiesModule />;
+        return <MedicalComorbiditiesModule onSelectDrug={openDrugMonograph} />;
       case 'monitoring':
         return <MedicationMonitoringModule onSelectDrug={openDrugMonograph} />;
       case 'adverse-effects':
@@ -118,11 +132,11 @@ const PsychRxWorkspace: React.FC = () => {
       case 'visualizations':
         return <VisualizationsModule />;
       case 'algorithms':
-        return <TreatmentAlgorithmsModule />;
+        return <TreatmentAlgorithmsModule onSelectDrug={openDrugMonograph} />;
       case 'deprescribing':
         return <DeprescribingModule onSelectDrug={openDrugMonograph} />;
       case 'references':
-        return <TextbookLibraryModule />;
+        return <TextbookLibraryModule onSelectDrug={openDrugMonograph} />;
       case 'saved':
         return <SavedMedicationsModule onSelectDrug={openDrugMonograph} />;
       case 'admin':

@@ -284,3 +284,64 @@ export const ClinicalStatementsList: React.FC<{
     </div>
   );
 };
+
+export const MissingDataRiskNotice: React.FC<{ detail?: string }> = ({ detail }) => {
+  return (
+    <div
+      role="note"
+      className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-50/50 px-4 py-3 text-xs text-foreground dark:bg-amber-950/20"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+      <div className="space-y-0.5 leading-relaxed">
+        <span className="font-semibold text-amber-900 dark:text-amber-300">
+          Clinical Safety Notice:{' '}
+        </span>
+        <span className="text-muted-foreground">
+          Missing or unavailable clinical information does not imply absence of clinical risk.
+          {detail ? ` ${detail}` : ''}
+        </span>
+      </div>
+    </div>
+  );
+};
+
+export const RelatedDrugsBar: React.FC<{
+  slugs: string[];
+  publishedDrugs: Array<{ id: string; slug: string; genericName: string }>;
+  onSelectDrug?: (drugId: string) => void;
+}> = ({ slugs, publishedDrugs, onSelectDrug }) => {
+  if (!slugs || slugs.length === 0) return null;
+
+  const byKey = new Map<string, { id: string; slug: string; genericName: string }>();
+  for (const d of publishedDrugs) {
+    byKey.set(d.slug.toLowerCase(), d);
+    byKey.set(d.id.toLowerCase(), d);
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/70 pt-2.5 text-xs">
+      <span className="font-medium text-muted-foreground">Linked monographs:</span>
+      {slugs.map((slug, idx) => {
+        const match = byKey.get(slug.trim().toLowerCase());
+        return (
+          <React.Fragment key={`${slug}-${idx}`}>
+            {idx > 0 && <span className="text-muted-foreground" aria-hidden="true">·</span>}
+            {match && onSelectDrug ? (
+              <button
+                type="button"
+                onClick={() => onSelectDrug(match.id)}
+                className="font-medium text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+              >
+                {match.genericName}
+              </button>
+            ) : (
+              <span className="text-muted-foreground" title="Referenced monograph is not currently published">
+                {match ? match.genericName : `${slug} (not published)`}
+              </span>
+            )}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+};

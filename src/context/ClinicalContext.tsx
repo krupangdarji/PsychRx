@@ -33,6 +33,8 @@ interface ClinicalContextValue {
 
   loading: boolean;
   dataError: string | null;
+  lastSyncedAt: string | null;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
 
   /** Public clinicians always see strictly published records */
   publishedDrugs: DrugMonograph[];
@@ -84,6 +86,8 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const [loading, setLoading] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
 
   const [publishedDrugs, setPublishedDrugs] = useState<DrugMonograph[]>([]);
   const [publishedEntries, setPublishedEntries] = useState<ClinicalEntry[]>([]);
@@ -123,6 +127,7 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           firebaseUser.emailVerified
         );
         setIsAdmin(adminStatus);
+        setAuthReady(true);
         try {
           const prefs = await getUserPreferences(firebaseUser.uid);
           if (prefs) {
@@ -130,27 +135,29 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setRecentlyViewed(prefs.recentlyViewed || []);
           }
         } catch {
-          // Fall back silently to local lists if preferences doc not yet initialized
+          // Fall back silently to local lists if offline or preferences doc not yet initialized
         }
       } else {
         setIsAdmin(false);
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
     return unsubscribe;
   }, []);
 
   const refreshData = useCallback(async () => {
     setLoading(true);
+    setSyncStatus('syncing');
     setDataError(null);
     try {
       const [pubDrugs, pubEntries, pubBooks] = await Promise.all([
-        listPublishedDrugs().catch(() => []),
+        listPublishedDrugs(),
         listPublishedEntries().catch(() => []),
         listPublishedTextbooks().catch(() => []),
       ]);
-      setPublishedDrugs(pubDrugs);
-      setPublishedEntries(pubEntries);
+      // Defensive runtime isolation: public modules exclusively receive published records
+      setPublishedDrugs(pubDrugs.filter((d) => d.status === 'published'));
+      setPublishedEntries(pubEntries.filter((e) => e.status === 'published'));
       setDbTextbooks(pubBooks);
 
       if (isAdmin && user) {
@@ -169,8 +176,15 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAllEntriesAdmin([]);
         setRevisions([]);
       }
+      setLastSyncedAt(new Date().toISOString());
+      setSyncStatus('synced');
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Failed to load clinical database.');
+      setDataError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the Cloud Firestore backend. Check your connection and retry.'
+      );
+      setSyncStatus('error');
     } finally {
       setLoading(false);
     }
@@ -180,6 +194,16 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!authReady) return;
     void refreshData();
   }, [authReady, isAdmin, user?.uid, refreshData]);
+
+  // Automatically re-sync with Firestore when browser connectivity is restored
+  useEffect(() => {
+    if (!authReady) return;
+    const handleOnline = () => {
+      void refreshData();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [authReady, refreshData]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -262,6 +286,8 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       authError,
       loading,
       dataError,
+      lastSyncedAt,
+      syncStatus,
       publishedDrugs,
       publishedEntries,
       allDrugsAdmin,
@@ -285,6 +311,8 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       authError,
       loading,
       dataError,
+      lastSyncedAt,
+      syncStatus,
       publishedDrugs,
       publishedEntries,
       allDrugsAdmin,

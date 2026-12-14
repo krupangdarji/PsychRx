@@ -14,10 +14,13 @@ import {
   bulkBundleSchema,
   clinicalEntryImportSchema,
   detectDrugDuplicates,
+  detectEntryDuplicates,
+  detectEntryMissingReferences,
   detectMissingReferences,
   drugMonographImportSchema,
   toSlug,
   type DuplicateMatch,
+  type EntryDuplicateMatch,
   type MissingReferenceIssue,
 } from '@/src/lib/validation';
 import type { ClinicalEntry, DrugMonograph } from '@/src/types/clinical';
@@ -34,6 +37,7 @@ interface ValidationPreview {
   parsedDrugs: Array<Omit<DrugMonograph, 'updatedByUid' | 'createdAt' | 'updatedAt'>>;
   parsedEntries: Array<Omit<ClinicalEntry, 'updatedByUid' | 'createdAt' | 'updatedAt'>>;
   duplicates: DuplicateMatch[];
+  entryDuplicates: EntryDuplicateMatch[];
   missingRefsCount: number;
   missingRefSamples: MissingReferenceIssue[];
 }
@@ -77,6 +81,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
         parsedDrugs: [],
         parsedEntries: [],
         duplicates: [],
+        entryDuplicates: [],
         missingRefsCount: 0,
         missingRefSamples: [],
       });
@@ -144,9 +149,13 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
     }
 
     const duplicates = detectDrugDuplicates(parsedDrugs, existingDrugs);
+    const entryDuplicates = detectEntryDuplicates(parsedEntries, existingEntries);
     const missingRefSamples: MissingReferenceIssue[] = [];
     for (const d of parsedDrugs) {
       missingRefSamples.push(...detectMissingReferences({ ...d, updatedByUid: 'import' }));
+    }
+    for (const e of parsedEntries) {
+      missingRefSamples.push(...detectEntryMissingReferences({ ...e, updatedByUid: 'import' }));
     }
 
     setPreview({
@@ -155,6 +164,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
       parsedDrugs,
       parsedEntries,
       duplicates,
+      entryDuplicates,
       missingRefsCount: missingRefSamples.length,
       missingRefSamples: missingRefSamples.slice(0, 12),
     });
@@ -175,16 +185,27 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
 
     try {
       const existingSlugs = new Set(existingDrugs.map((d) => d.slug.toLowerCase()));
+      const existingEntryIds = new Set(existingEntries.map((e) => e.id.toLowerCase()));
+      const existingEntryKeys = new Set(
+        existingEntries.map((e) => `${e.moduleType}::${e.title.trim().toLowerCase()}`)
+      );
+      const seenBatchDrugSlugs = new Set<string>();
+      const seenBatchEntryKeys = new Set<string>();
+
       let drugsImported = 0;
       let drugsSkipped = 0;
       let entriesImported = 0;
+      let entriesSkipped = 0;
 
       for (const drug of preview.parsedDrugs) {
-        const isDup = existingSlugs.has(drug.slug.toLowerCase());
-        if (isDup && !overwriteDuplicates) {
+        const slugLower = drug.slug.toLowerCase();
+        const isDbDup = existingSlugs.has(slugLower);
+        const isBatchDup = seenBatchDrugSlugs.has(slugLower);
+        if ((isDbDup || isBatchDup) && !overwriteDuplicates) {
           drugsSkipped++;
           continue;
         }
+        seenBatchDrugSlugs.add(slugLower);
         const safeStatus = forceDraftOnImport ? 'draft' : drug.status === 'published' ? 'pending_review' : drug.status;
         await saveDrugMonograph(
           {
@@ -193,7 +214,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
             verificationStatus: safeStatus,
           },
           {
-            isNew: !isDup,
+            isNew: !isDbDup,
             action: 'imported',
             changeSummary: `Imported via JSON studio (${safeStatus})`,
           }
@@ -202,6 +223,16 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
       }
 
       for (const entry of preview.parsedEntries) {
+        const idLower = entry.id.toLowerCase();
+        const compositeKey = `${entry.moduleType}::${entry.title.trim().toLowerCase()}`;
+        const isDbDup = existingEntryIds.has(idLower) || existingEntryKeys.has(compositeKey);
+        const isBatchDup = seenBatchEntryKeys.has(idLower) || seenBatchEntryKeys.has(compositeKey);
+        if ((isDbDup || isBatchDup) && !overwriteDuplicates) {
+          entriesSkipped++;
+          continue;
+        }
+        seenBatchEntryKeys.add(idLower);
+        seenBatchEntryKeys.add(compositeKey);
         const safeStatus = forceDraftOnImport ? 'draft' : entry.status === 'published' ? 'pending_review' : entry.status;
         await saveClinicalEntry(
           {
@@ -218,7 +249,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
 
       await onImported();
       setImportResult(
-        `Import complete: ${drugsImported} monograph(s) saved (${drugsSkipped} duplicate(s) skipped), ${entriesImported} modular entry(s) saved.`
+        `Import complete: ${drugsImported} monograph(s) saved (${drugsSkipped} duplicate(s) skipped), ${entriesImported} modular entry(s) saved (${entriesSkipped} duplicate(s) skipped).`
       );
       setRawJson('');
       setPreview(null);
@@ -395,8 +426,8 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
                 )}
               </div>
               <span className="font-mono tabular-nums text-muted-foreground">
-                Duplicates: {preview.duplicates.length} · Reference Warnings:{' '}
-                {preview.missingRefsCount}
+                Duplicates: {preview.duplicates.length + preview.entryDuplicates.length} · Reference
+                Warnings: {preview.missingRefsCount}
               </span>
             </div>
 
@@ -408,16 +439,25 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
               </ul>
             )}
 
-            {preview.duplicates.length > 0 && (
+            {(preview.duplicates.length > 0 || preview.entryDuplicates.length > 0) && (
               <div className="rounded border border-amber-500/35 bg-amber-50/40 p-3 dark:bg-amber-950/20">
                 <p className="font-semibold text-amber-800 dark:text-amber-300">
-                  Duplicate Drug Entries Detected ({preview.duplicates.length})
+                  Duplicate Clinical Records Detected (
+                  {preview.duplicates.length + preview.entryDuplicates.length})
                 </p>
                 <ul className="mt-1 list-disc pl-4 text-muted-foreground">
                   {preview.duplicates.map((d, i) => (
-                    <li key={i}>
-                      {d.incomingName} (<span className="font-mono">{d.incomingSlug}</span>) —{' '}
+                    <li key={`drug-${i}`}>
+                      Monograph: {d.incomingName} (<span className="font-mono">{d.incomingSlug}</span>) —{' '}
                       {d.conflictType === 'existing_database'
+                        ? 'Already exists in database'
+                        : 'Repeated within import file'}
+                    </li>
+                  ))}
+                  {preview.entryDuplicates.map((e, i) => (
+                    <li key={`entry-${i}`}>
+                      Entry ({e.moduleType}): {e.incomingTitle} (<span className="font-mono">{e.incomingId}</span>) —{' '}
+                      {e.conflictType === 'existing_database'
                         ? 'Already exists in database'
                         : 'Repeated within import file'}
                     </li>

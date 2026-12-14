@@ -39,6 +39,7 @@ import {
 } from '@/src/lib/completenessAudit';
 import { canPublishMonograph, toSlug } from '@/src/lib/validation';
 import { AdminImportExportPanel } from '@/src/modules/admin/AdminImportExportPanel';
+import { ModuleCoverageDashboard } from '@/src/modules/admin/ModuleCoverageDashboard';
 import { MonographEditorDialog } from '@/src/modules/admin/MonographEditorDialog';
 import type {
   ClinicalEntry,
@@ -70,8 +71,12 @@ export const AdminStudioModule: React.FC = () => {
     signInWithGoogle,
     allDrugsAdmin,
     allEntriesAdmin,
+    publishedDrugs,
+    publishedEntries,
     textbooks,
     revisions,
+    lastSyncedAt,
+    syncStatus,
     refreshData,
   } = useClinical();
 
@@ -352,14 +357,34 @@ export const AdminStudioModule: React.FC = () => {
         </div>
       )}
 
-      <Tabs defaultValue="import" className="w-full">
+      <Tabs defaultValue="coverage" className="w-full">
         <TabsList className="w-full justify-start overflow-x-auto">
+          <TabsTrigger value="coverage">Module Coverage</TabsTrigger>
           <TabsTrigger value="import">JSON Import & Export</TabsTrigger>
           <TabsTrigger value="monographs">Drug Monographs ({allDrugsAdmin.length})</TabsTrigger>
           <TabsTrigger value="entries">Clinical Module Entries ({allEntriesAdmin.length})</TabsTrigger>
           <TabsTrigger value="textbooks">Textbook Metadata ({textbooks.length})</TabsTrigger>
           <TabsTrigger value="revisions">Revision History ({revisions.length})</TabsTrigger>
         </TabsList>
+
+        {/* Tab 0: Module Coverage & Synchronization Dashboard */}
+        <TabsContent value="coverage">
+          <ModuleCoverageDashboard
+            allDrugs={allDrugsAdmin}
+            publishedDrugs={publishedDrugs}
+            allEntries={allEntriesAdmin}
+            publishedEntries={publishedEntries}
+            textbooks={textbooks}
+            lastSyncedAt={lastSyncedAt}
+            syncStatus={syncStatus}
+            onRefresh={refreshData}
+            onEditDrug={(drug) => {
+              setEditingDrug(drug);
+              setEditorOpen(true);
+            }}
+            onAuditDrug={(drug) => setAuditingDrug(drug)}
+          />
+        </TabsContent>
 
         {/* Tab 1: Import/Export */}
         <TabsContent value="import">

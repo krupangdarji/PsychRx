@@ -356,6 +356,57 @@ export function detectDrugDuplicates(
   return matches;
 }
 
+export interface EntryDuplicateMatch {
+  incomingTitle: string;
+  incomingId: string;
+  moduleType: string;
+  conflictType: 'existing_database' | 'within_import_batch';
+  existingId?: string;
+}
+
+export function detectEntryDuplicates(
+  incoming: Array<{ id?: string; moduleType: string; title: string }>,
+  existing: ClinicalEntry[]
+): EntryDuplicateMatch[] {
+  const matches: EntryDuplicateMatch[] = [];
+  const existingById = new Map(existing.map((e) => [e.id.toLowerCase(), e]));
+  const existingByKey = new Map(
+    existing.map((e) => [`${e.moduleType}::${e.title.trim().toLowerCase()}`, e])
+  );
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+
+  for (const item of incoming) {
+    const resolvedId = (item.id || `${item.moduleType}-${toSlug(item.title)}`).toLowerCase();
+    const compositeKey = `${item.moduleType}::${item.title.trim().toLowerCase()}`;
+
+    if (seenIds.has(resolvedId) || seenKeys.has(compositeKey)) {
+      matches.push({
+        incomingTitle: item.title,
+        incomingId: resolvedId,
+        moduleType: item.moduleType,
+        conflictType: 'within_import_batch',
+      });
+    } else {
+      seenIds.add(resolvedId);
+      seenKeys.add(compositeKey);
+    }
+
+    const dbConflict = existingById.get(resolvedId) || existingByKey.get(compositeKey);
+    if (dbConflict) {
+      matches.push({
+        incomingTitle: item.title,
+        incomingId: resolvedId,
+        moduleType: item.moduleType,
+        conflictType: 'existing_database',
+        existingId: dbConflict.id,
+      });
+    }
+  }
+
+  return matches;
+}
+
 export function canPublishMonograph(monograph: DrugMonograph): {
   allowed: boolean;
   reasons: string[];
