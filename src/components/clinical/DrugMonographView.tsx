@@ -57,23 +57,46 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const ackByKey = new Map(
+    (drug.unsupportedSectionAcknowledgements || []).map((a) => [a.fieldKey, a])
+  );
+
+  const renderAcknowledgementNote = (fieldKey: string) => {
+    const ack = ackByKey.get(fieldKey);
+    if (!ack) return null;
+    const reasonText =
+      ack.reason === 'unsupported_in_sources'
+        ? 'Unsupported in available approved sources'
+        : 'Not applicable to this agent';
+    return (
+      <p className="text-xs text-muted-foreground">
+        Reviewer acknowledgement ({ack.acknowledgedBy}, {ack.acknowledgedAt}): {reasonText}
+        {ack.note ? ` — ${ack.note}` : ''}
+      </p>
+    );
+  };
+
   const renderSectionFields = (
     section: 'overview' | 'dosing' | 'pharmacology' | 'safety' | 'populations' | 'monitoring' | 'transitions'
   ) => {
     const fields = MONOGRAPH_STATEMENT_FIELDS.filter((f) => f.section === section);
     return (
       <div className="space-y-6">
-        {fields.map((field) => (
-          <section key={field.key} className="space-y-2.5">
-            <div className="flex items-baseline justify-between border-b border-border pb-2">
-              <h3 className="font-display text-sm font-semibold text-foreground">{field.label}</h3>
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {(drug[field.key] || []).length} entries
-              </span>
-            </div>
-            <ClinicalStatementsList statements={drug[field.key] || []} />
-          </section>
-        ))}
+        {fields.map((field) => {
+          const stmts = drug[field.key] || [];
+          return (
+            <section key={field.key} className="space-y-2.5">
+              <div className="flex items-baseline justify-between border-b border-border pb-2">
+                <h3 className="font-display text-sm font-semibold text-foreground">{field.label}</h3>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {stmts.length} entries
+                </span>
+              </div>
+              <ClinicalStatementsList statements={stmts} />
+              {stmts.length === 0 && renderAcknowledgementNote(field.key)}
+            </section>
+          );
+        })}
       </div>
     );
   };
@@ -142,6 +165,8 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 ? drug.formulations.join(', ')
                 : NO_REFERENCED_DATA_MESSAGE}
             </p>
+            {(!drug.formulations || drug.formulations.length === 0) &&
+              renderAcknowledgementNote('formulations')}
           </div>
           <div>
             <p className="text-muted-foreground">Clinical Reviewer</p>
@@ -150,7 +175,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
             </p>
           </div>
           <div>
-            <p className="text-muted-foreground">Attached Textbook Citations</p>
+            <p className="text-muted-foreground">Attached Source Citations</p>
             <p className="mt-1 font-mono font-medium tabular-nums text-foreground">
               {drug.references?.length || 0} monograph references
             </p>
@@ -230,7 +255,10 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
+              <div className="space-y-1.5">
+                <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
+                {renderAcknowledgementNote('receptorActivity')}
+              </div>
             )}
           </section>
 
@@ -269,7 +297,10 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
+              <div className="space-y-1.5">
+                <p className="text-sm text-muted-foreground italic">{NO_REFERENCED_DATA_MESSAGE}</p>
+                {renderAcknowledgementNote('cypProfile')}
+              </div>
             )}
           </section>
         </TabsContent>
@@ -292,7 +323,7 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
 
         <TabsContent value="references" className="rounded-lg border border-border bg-card p-6">
           <h3 className="font-display text-sm font-semibold text-foreground">
-            Monograph Textbook References
+            Monograph Textbook & Regulatory References
           </h3>
           <div className="mt-3">
             {drug.references && drug.references.length > 0 ? (

@@ -30,11 +30,16 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  auditCitationCompleteness,
   bulkBundleSchema,
   canPublishMonograph,
+  detectMissingReferences,
   drugMonographImportSchema,
+  textbookCitationSchema,
   toSlug,
 } from './src/lib/validation';
+import { auditMonographGovernance } from './src/lib/completenessAudit';
+import { findPermittedSource } from './src/data/permittedTextbooks';
 import { stripUndefinedDeep } from './src/lib/clinicalRepository';
 import { ADMIN_BOOTSTRAP_EMAIL, ADMIN_OWNER_UID } from './src/lib/firebase';
 import firebaseConfig from './firebase-applet-config.json';
@@ -185,7 +190,8 @@ const ALLOWED_DRUG_KEYS = new Set([
   'baselineMonitoring', 'followUpMonitoring', 'switchingConsiderations',
   'deprescribingConsiderations', 'clinicalPearls', 'references',
   'verificationStatus', 'status', 'reviewerName', 'lastReviewedDate',
-  'version', 'interoperabilityCodes', 'createdAt', 'updatedAt', 'updatedByUid',
+  'version', 'interoperabilityCodes', 'unsupportedSectionAcknowledgements',
+  'createdAt', 'updatedAt', 'updatedByUid',
 ]);
 
 const REQUIRED_DRUG_KEYS = [
@@ -233,7 +239,12 @@ function evalIsValidDrugMonograph(data: Record<string, unknown>, auth: AuthConte
     if (!Array.isArray(data.formulations) || data.formulations.length > 40) return false;
     if (data.formulations.length > 0 && typeof data.formulations[0] !== 'string') return false;
   }
-  for (const [k, max] of [['references', 100], ['receptorActivity', 40], ['cypProfile', 30]] as const) {
+  for (const [k, max] of [
+    ['references', 100],
+    ['receptorActivity', 40],
+    ['cypProfile', 30],
+    ['unsupportedSectionAcknowledgements', 40],
+  ] as const) {
     const v = k in data ? data[k] : [];
     if (!Array.isArray(v) || v.length > max) return false;
     if (v.length > 0 && (typeof v[0] !== 'object' || v[0] === null || Array.isArray(v[0]))) return false;
@@ -463,21 +474,42 @@ async function runVerification() {
   const app = initializeApp(firebaseConfig, 'psychrx-rules-verification');
   const liveDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   try {
-    const pubQuery = query(collection(liveDb, 'drugs'), where('status', '==', 'published'), limit(5));
+    const pubQuery = query(collection(liveDb, 'drugs'), where('status', '==', 'published'));
     const pubSnap = await getDocs(pubQuery);
     results.push(
       `PASS [5] Live Firestore: Public user can query published monographs (status == "published", docs=${pubSnap.size})`
     );
 
+    // Scenario 13: Backward compatibility on all live published drugs
+    let regCount = 0;
+    for (const d of pubSnap.docs) {
+      const raw = d.data();
+      const parsed = drugMonographImportSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new Error(`Existing live drug "${d.id}" failed Zod schema: ${parsed.error.issues[0]?.message}`);
+      }
+      const gov = auditMonographGovernance(raw as Parameters<typeof auditMonographGovernance>[0]);
+      if (gov.citationCompleteness.issueCount > 0) {
+        regCount += 1;
+        throw new Error(
+          `Existing live drug "${d.id}" unexpectedly flagged (${gov.citationCompleteness.issueCount}): ${gov.citationCompleteness.issues[0]?.detail}`
+        );
+      }
+    }
+    assert(regCount === 0, 'Existing published monographs must remain 100% backward compatible');
+    results.push(
+      `PASS [13] Backward compatibility verified across all ${pubSnap.size} live published monographs`
+    );
+
     let draftBlocked = false;
     try {
-      await getDoc(doc(liveDb, 'drugs', 'risperidone'));
+      await getDoc(doc(liveDb, 'drugs', 'nitrazepam'));
     } catch (err) {
       if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
         draftBlocked = true;
       }
     }
-    assert(draftBlocked, 'Public unauthenticated user must be denied GET on non-published drugs/risperidone');
+    assert(draftBlocked, 'Public unauthenticated user must be denied GET on non-published drugs/nitrazepam');
 
     let unfilteredListBlocked = false;
     try {
@@ -513,6 +545,134 @@ async function runVerification() {
     'ClinicalContext must hydrate both published and admin drugs from Firestore on page reload'
   );
   results.push('PASS [8] Imported metadata contract & Firestore reload persistence verified');
+
+  // Scenario 9: Permitted Mogadon 5 mg Tablets UK SmPC passes regulatory citation validation without textbook page/edition
+  const mogadonSource = findPermittedSource('Mogadon 5 mg Tablets — UK Summary of Product Characteristics');
+  assert(
+    Boolean(
+      mogadonSource &&
+        mogadonSource.sourceType === 'regulatory_product_information' &&
+        mogadonSource.publisher === 'Viatris Products Limited' &&
+        mogadonSource.jurisdiction === 'United Kingdom' &&
+        mogadonSource.officialSourceUrl === 'https://www.medicines.org.uk/emc/product/3901/smpc'
+    ),
+    'Registry must contain Mogadon 5 mg Tablets — UK SmPC with exact publisher, jurisdiction, and official URL'
+  );
+  const validRegRef = textbookCitationSchema.parse({
+    id: 'reg-nitrazepam-smpc-4-2',
+    textbookTitle: 'Mogadon 5 mg Tablets — UK Summary of Product Characteristics',
+    sourceType: 'Regulatory product information',
+    publisher: 'Viatris Products Limited',
+    jurisdiction: 'United Kingdom',
+    revisionDate: '2024-03-14',
+    section: 'Section 4.2 Posology and method of administration',
+    officialSourceUrl: 'https://www.medicines.org.uk/emc/product/3901/smpc',
+  });
+  assert(
+    validRegRef.verificationStatus === 'draft',
+    'Regulatory citations must NOT be auto-marked clinically verified'
+  );
+  assert(
+    auditCitationCompleteness(validRegRef).length === 0,
+    'Complete Mogadon UK SmPC citation must pass without edition, publicationYear, or pageNumber'
+  );
+  results.push('PASS [9] Approved Mogadon UK SmPC citation passes with section + revisionDate + publisher + URL (remains unverified draft)');
+
+  // Scenario 10: Strict distinction between incomplete regulatory citations and strict textbook citations
+  const incompleteRegRef = textbookCitationSchema.parse({
+    id: 'reg-incomplete',
+    textbookTitle: 'Mogadon 5 mg Tablets — UK Summary of Product Characteristics',
+    sourceType: 'regulatory_product_information',
+    publisher: 'Viatris Products Limited',
+    section: '',
+    revisionDate: '',
+    officialSourceUrl: 'not-a-valid-url',
+  });
+  const regIssues = auditCitationCompleteness(incompleteRegRef);
+  assert(
+    regIssues.includes('incomplete_citation'),
+    'Regulatory reference missing section/revisionDate/valid URL must be flagged incomplete_citation'
+  );
+
+  const strictTextbookMissingPage = textbookCitationSchema.parse({
+    id: 'tb-missing-page',
+    textbookTitle: "Stahl's Essential Psychopharmacology",
+    edition: '5th Edition',
+    publicationYear: '2021',
+    section: 'Section 1',
+    pageNumber: '',
+  });
+  assert(
+    auditCitationCompleteness(strictTextbookMissingPage).includes('incomplete_citation'),
+    'Textbook reference without printed pageNumber must still be flagged incomplete_citation'
+  );
+  results.push('PASS [10] Strict textbook rules (edition/year/pageNumber) and strict regulatory rules (title/publisher/revisionDate/section/URL) enforced');
+
+  // Scenario 11 & 12: Nitrazepam V4 Draft workflow + unsupportedSectionAcknowledgements without fabrication
+  const nitrazepamDraftV4 = drugMonographImportSchema.parse({
+    id: 'nitrazepam',
+    slug: 'nitrazepam',
+    genericName: 'Nitrazepam',
+    drugClass: 'Benzodiazepine',
+    subClass: 'Hypnotic / Anxiolytic',
+    formulations: ['5 mg oral tablet'],
+    startingDose: [
+      {
+        id: 'nit-start-1',
+        label: 'Adult insomnia starting dose',
+        text: 'Nonclinical placeholder regulatory extract referencing SmPC section 4.2.',
+        references: [validRegRef],
+      },
+    ],
+    references: [validRegRef],
+    status: 'draft',
+    verificationStatus: 'draft',
+    version: 4,
+    unsupportedSectionAcknowledgements: [
+      {
+        fieldKey: 'receptorActivity',
+        reason: 'unsupported_in_sources',
+        note: 'Detailed Ki binding affinities not reported in UK SmPC; awaiting approved textbook extraction.',
+        acknowledgedBy: 'Dr. Krupang Darji',
+        acknowledgedAt: '2026-12-15',
+      },
+    ],
+  });
+  assert(nitrazepamDraftV4.status === 'draft' && nitrazepamDraftV4.verificationStatus === 'draft', 'Nitrazepam V4 must remain in Draft');
+  const nitrazepamResolved = {
+    ...nitrazepamDraftV4,
+    id: nitrazepamDraftV4.id || 'nitrazepam',
+    slug: nitrazepamDraftV4.slug || 'nitrazepam',
+    updatedByUid: adminAuth.uid,
+  };
+  assert(
+    detectMissingReferences(nitrazepamResolved).length === 0,
+    'detectMissingReferences must return 0 issues when Nitrazepam V4 uses complete UK SmPC citations'
+  );
+  const nitAudit = auditMonographGovernance(nitrazepamResolved);
+  assert(nitAudit.schemaValidity.valid, 'Nitrazepam V4 with regulatory citation & acknowledgement must pass Zod schema');
+  assert(nitAudit.citationCompleteness.issueCount === 0, `Expected 0 citation flags for Nitrazepam V4 with valid UK SmPC ref, got ${nitAudit.citationCompleteness.issueCount}`);
+  assert(nitAudit.contentCompleteness.populatedCount === 2, 'Acknowledgements must never inflate populated field count');
+  assert(nitAudit.contentCompleteness.acknowledgedCount === 1, 'Acknowledged empty section count must track reviewer acknowledgement');
+  assert(!canPublishMonograph(nitrazepamResolved).allowed, 'Nitrazepam V4 without reviewer sign-off must be blocked from publishing');
+
+  const nitrazepamFirestoreDoc = stripUndefinedDeep({
+    ...nitrazepamDraftV4,
+    id: 'nitrazepam',
+    slug: 'nitrazepam',
+    updatedByUid: adminAuth.uid,
+    createdAt: now,
+    updatedAt: later,
+  });
+  assert(
+    evalIsValidDrugMonograph(nitrazepamFirestoreDoc, adminAuth),
+    'Nitrazepam V4 with unsupportedSectionAcknowledgements and regulatory citation fields must pass Firestore rules'
+  );
+  assert(
+    rulesText.includes("'unsupportedSectionAcknowledgements'") && rulesText.includes("'officialSourceUrl'"),
+    'Deployed firestore.rules source must permit unsupportedSectionAcknowledgements and regulatory citation keys'
+  );
+  results.push('PASS [11 & 12] Nitrazepam V4 Draft audit recalculated cleanly + unsupportedSectionAcknowledgements validated without fabrication');
 
   console.log('\nPsychRx Security & Workflow Verification Results:');
   for (const line of results) {

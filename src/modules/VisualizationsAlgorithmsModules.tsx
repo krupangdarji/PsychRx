@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, Clock, Info, Search } from 'lucide-react';
+import { Bookmark, Clock, ExternalLink, Info, Search } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -22,10 +22,13 @@ import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
 import {
+  formatReferenceSourceType,
+  isRegulatorySourceType,
   PENDING_REFERENCE_MESSAGE,
   VERIFIED_DATA_UNAVAILABLE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
 import { extractAllPublishedCitations } from '@/src/lib/moduleCoverage';
+import { isValidOfficialSourceUrl } from '@/src/lib/validation';
 
 /* ============================================================================
    MODULE 13: PSYCHOPHARMACOLOGY VISUALIZATIONS (RECHARTS)
@@ -583,24 +586,25 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
-          Textbook Reference Library
+          Reference Library (Textbooks & Regulatory Sources)
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Approved primary reference textbooks governing all PsychRx clinical content, dynamically
-          linked to monograph-level, statement-level, receptor-level, CYP450-level, and clinical
-          entry citations.
+          Approved primary reference textbooks and official regulatory prescribing information
+          governing all PsychRx clinical content, dynamically linked to monograph, statement,
+          receptor, CYP450, and clinical entry citations.
         </p>
       </div>
 
-      {/* 9 Permitted Textbooks Table with Live Indexed Citation Counts */}
+      {/* Permitted Textbooks & Regulatory Sources Table with Live Indexed Citation Counts */}
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-border bg-muted/50 text-muted-foreground">
             <tr>
               <th className="px-4 py-3 font-medium">Code</th>
-              <th className="px-4 py-3 font-medium">Permitted Reference Textbook</th>
-              <th className="px-4 py-3 font-medium">Author / Editor</th>
-              <th className="px-4 py-3 font-medium">Edition & Year</th>
+              <th className="px-4 py-3 font-medium">Permitted Source Title</th>
+              <th className="px-4 py-3 font-medium">Source Type / Jurisdiction</th>
+              <th className="px-4 py-3 font-medium">Author / Publisher</th>
+              <th className="px-4 py-3 font-medium">Edition / Official Source</th>
               <th className="px-4 py-3 font-medium text-right">Indexed Citations</th>
               <th className="px-4 py-3 font-medium">Policy Status</th>
             </tr>
@@ -610,6 +614,7 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
               const normTitle = book.title.trim().toLowerCase();
               const citationCount = indexed.countsByTextbookTitle.get(normTitle) || 0;
               const recordCount = indexed.uniqueSourcesByTextbookTitle.get(normTitle) || 0;
+              const isRegulatory = isRegulatorySourceType(book.sourceType);
               return (
                 <tr key={book.id} className="hover:bg-muted/25">
                   <td className="px-4 py-3 font-mono font-medium text-muted-foreground whitespace-nowrap">
@@ -629,14 +634,38 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
                     </button>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
-                    {book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
+                    <span className="font-medium text-foreground">
+                      {formatReferenceSourceType(book.sourceType)}
+                    </span>
+                    {book.jurisdiction ? ` · ${book.jurisdiction}` : ''}
+                  </td>
+                  <td className="px-4 py-3 text-muted-foreground">
+                    {isRegulatory
+                      ? book.publisher || book.authorsOrEditors || 'Publisher required on citation'
+                      : book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
                   </td>
                   <td className="px-4 py-3 font-mono tabular-nums text-muted-foreground">
-                    {book.edition || book.publicationYear
-                      ? [book.edition && `Ed. ${book.edition}`, book.publicationYear]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : PENDING_REFERENCE_MESSAGE}
+                    {isRegulatory ? (
+                      isValidOfficialSourceUrl(book.officialSourceUrl) ? (
+                        <a
+                          href={book.officialSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400"
+                        >
+                          Official SmPC
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </a>
+                      ) : (
+                        book.revisionDate || 'Section & URL cited per entry'
+                      )
+                    ) : book.edition || book.publicationYear ? (
+                      [book.edition && `Ed. ${book.edition}`, book.publicationYear]
+                        .filter(Boolean)
+                        .join(' · ')
+                    ) : (
+                      PENDING_REFERENCE_MESSAGE
+                    )}
                   </td>
                   <td className="px-4 py-3 text-right font-mono tabular-nums text-foreground whitespace-nowrap">
                     {citationCount > 0
@@ -644,7 +673,11 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
                       : '0'}
                   </td>
                   <td className="px-4 py-3 text-teal-700 dark:text-teal-400 font-medium whitespace-nowrap">
-                    {book.permitted ? 'Permitted Source' : 'Restricted'}
+                    {book.permitted
+                      ? isRegulatory
+                        ? 'Permitted Regulatory Source'
+                        : 'Permitted Source'
+                      : 'Restricted'}
                   </td>
                 </tr>
               );
@@ -671,7 +704,7 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
               onChange={(e) => setSelectedBookTitle(e.target.value)}
               className="h-9 max-w-xs rounded-md border border-input bg-card px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <option value="ALL">All Permitted Textbooks</option>
+              <option value="ALL">All Permitted Sources</option>
               {textbooks.map((b) => (
                 <option key={b.id} value={b.title}>
                   {b.shortCode} — {b.title}

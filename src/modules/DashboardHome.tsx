@@ -125,8 +125,8 @@ const MODULE_CARDS: Array<{
   },
   {
     route: 'references',
-    title: 'Textbook Reference Library',
-    subtitle: '9 permitted textbooks and citation directory',
+    title: 'Reference Library',
+    subtitle: 'Permitted textbooks, regulatory labeling & citation index',
     icon: BookMarked,
   },
   {
@@ -193,7 +193,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
             </p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Permitted Textbooks</p>
+            <p className="text-xs text-muted-foreground">Permitted Reference Sources</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-foreground">
               {publishedTextbooksCount}
             </p>
@@ -301,9 +301,9 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
             All pharmacological summaries, dosing schedules, receptor binding entries, and
-            interaction warnings must originate exclusively from the 9 developer-approved
-            psychopharmacology textbooks. Conflicting textbook recommendations are preserved
-            separately with individual citations.
+            interaction warnings must originate exclusively from developer-approved psychopharmacology
+            textbooks and official regulatory product information. Divergent source recommendations
+            are preserved separately with individual citations.
           </p>
         </div>
 

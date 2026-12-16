@@ -85,9 +85,11 @@ export function extractAllPublishedCitations(
       c.textbookTitle.trim().toLowerCase(),
       (c.edition || '').trim().toLowerCase(),
       (c.publicationYear || '').trim(),
+      (c.revisionDate || '').trim().toLowerCase(),
       (c.chapter || '').trim().toLowerCase(),
       (c.section || '').trim().toLowerCase(),
       (c.pageNumber || '').trim().toLowerCase(),
+      (c.officialSourceUrl || '').trim().toLowerCase(),
     ].join('|');
 
     if (seenKeys.has(dedupeKey)) return;

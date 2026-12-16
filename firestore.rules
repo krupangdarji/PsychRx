@@ -116,7 +116,8 @@ service cloud.firestore {
           'baselineMonitoring', 'followUpMonitoring', 'switchingConsiderations',
           'deprescribingConsiderations', 'clinicalPearls', 'references',
           'verificationStatus', 'status', 'reviewerName', 'lastReviewedDate',
-          'version', 'interoperabilityCodes', 'createdAt', 'updatedAt', 'updatedByUid'
+          'version', 'interoperabilityCodes', 'unsupportedSectionAcknowledgements',
+          'createdAt', 'updatedAt', 'updatedByUid'
         ])
         && isValidId(data.id)
         && isValidSlug(data.slug)
@@ -127,6 +128,7 @@ service cloud.firestore {
         && isOptionalObjectList(data, 'references', 100)
         && isOptionalObjectList(data, 'receptorActivity', 40)
         && isOptionalObjectList(data, 'cypProfile', 30)
+        && isOptionalObjectList(data, 'unsupportedSectionAcknowledgements', 40)
         && isValidMonographStatementLists(data)
         && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 160))
         && (!('lastReviewedDate' in data) || (data.lastReviewedDate is string && data.lastReviewedDate.size() <= 40))
@@ -180,17 +182,22 @@ service cloud.firestore {
           'id', 'title', 'permitted', 'status', 'updatedByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'title', 'shortCode', 'authorsOrEditors', 'edition',
-          'publicationYear', 'publisher', 'permitted', 'status', 'notes',
+          'id', 'title', 'shortCode', 'sourceType', 'authorsOrEditors', 'edition',
+          'publicationYear', 'publisher', 'jurisdiction', 'revisionDate',
+          'officialSourceUrl', 'permitted', 'status', 'notes',
           'updatedByUid', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && (!('shortCode' in data) || (data.shortCode is string && data.shortCode.size() <= 40))
+        && (!('sourceType' in data) || data.sourceType in ['textbook', 'regulatory_product_information'])
         && (!('authorsOrEditors' in data) || (data.authorsOrEditors is string && data.authorsOrEditors.size() <= 240))
         && (!('edition' in data) || (data.edition is string && data.edition.size() <= 60))
         && (!('publicationYear' in data) || (data.publicationYear is string && data.publicationYear.size() <= 20))
         && (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 160))
+        && (!('jurisdiction' in data) || (data.jurisdiction is string && data.jurisdiction.size() <= 120))
+        && (!('revisionDate' in data) || (data.revisionDate is string && data.revisionDate.size() <= 40))
+        && (!('officialSourceUrl' in data) || (data.officialSourceUrl is string && data.officialSourceUrl.size() <= 500))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
         && data.permitted is bool
         && isValidStatus(data.status)

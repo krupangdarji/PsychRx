@@ -5,6 +5,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Lock,
   ShieldAlert,
 } from 'lucide-react';
@@ -14,8 +15,13 @@ import {
   EMPTY_STATE_MESSAGE,
   NO_REFERENCED_DATA_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
+  PENDING_REGULATORY_REFERENCE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
 import { cn } from '@/src/lib/utils';
+import {
+  isValidOfficialSourceUrl,
+  resolveCitationSourceType,
+} from '@/src/lib/validation';
 import type {
   ClinicalSeverity,
   ClinicalStatement,
@@ -144,27 +150,62 @@ export const ClinicalDisclaimerBanner: React.FC<{ compact?: boolean }> = ({ comp
 };
 
 export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation }) => {
-  const parts = [
-    citation.authorOrEditor && citation.authorOrEditor,
-    citation.edition && `Ed. ${citation.edition}`,
-    citation.publicationYear && citation.publicationYear,
-    citation.chapter && `Ch. ${citation.chapter}`,
-    citation.section && `Sec. ${citation.section}`,
-    citation.pageNumber && `p. ${citation.pageNumber}`,
-  ].filter(Boolean);
+  const isRegulatory = resolveCitationSourceType(citation) === 'regulatory_product_information';
+  const hasValidUrl = isValidOfficialSourceUrl(citation.officialSourceUrl);
+
+  const parts = isRegulatory
+    ? [
+        citation.publisher && `Publisher: ${citation.publisher}`,
+        citation.jurisdiction && citation.jurisdiction,
+        citation.revisionDate && `Rev. ${citation.revisionDate}`,
+        citation.section && `Sec. ${citation.section}`,
+        citation.chapter && `Ch. ${citation.chapter}`,
+      ].filter(Boolean)
+    : [
+        citation.authorOrEditor && citation.authorOrEditor,
+        citation.edition && `Ed. ${citation.edition}`,
+        citation.publicationYear && citation.publicationYear,
+        citation.chapter && `Ch. ${citation.chapter}`,
+        citation.section && `Sec. ${citation.section}`,
+        citation.pageNumber && `p. ${citation.pageNumber}`,
+      ].filter(Boolean);
 
   return (
     <div className="border-t border-border/70 py-2 first:border-t-0">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <span className="font-medium text-foreground">{citation.textbookTitle}</span>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="font-medium text-foreground">{citation.textbookTitle}</span>
+          {isRegulatory && (
+            <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">
+              Regulatory product information
+            </span>
+          )}
+        </div>
         <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
           <StatusText status={citation.verificationStatus} />
           {citation.reviewDate ? ` · Reviewed ${citation.reviewDate}` : ''}
         </span>
       </div>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        {parts.length > 0 ? parts.join(' · ') : PENDING_REFERENCE_MESSAGE}
+        {parts.length > 0
+          ? parts.join(' · ')
+          : isRegulatory
+            ? PENDING_REGULATORY_REFERENCE_MESSAGE
+            : PENDING_REFERENCE_MESSAGE}
       </p>
+      {hasValidUrl && citation.officialSourceUrl && (
+        <p className="mt-0.5 text-xs">
+          <a
+            href={citation.officialSourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono text-[11px] text-teal-700 hover:underline dark:text-teal-400 break-all"
+          >
+            {citation.officialSourceUrl}
+            <ExternalLink className="h-3 w-3 shrink-0" />
+          </a>
+        </p>
+      )}
       {citation.notes && (
         <p className="mt-1 text-xs text-muted-foreground italic">{citation.notes}</p>
       )}

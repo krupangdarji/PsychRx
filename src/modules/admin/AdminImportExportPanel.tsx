@@ -467,14 +467,22 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
             )}
 
             {preview.missingRefSamples.length > 0 && (
-              <div className="rounded border border-amber-500/35 bg-amber-50/40 p-3 dark:bg-amber-950/20">
+              <div className="rounded border border-amber-500/35 bg-amber-50/40 p-3 space-y-1.5 dark:bg-amber-950/20">
                 <p className="font-semibold text-amber-800 dark:text-amber-300">
-                  Missing or Incomplete Textbook References ({preview.missingRefsCount})
+                  Missing or Incomplete Source References ({preview.missingRefsCount})
                 </p>
                 <p className="text-muted-foreground">
                   These records may be imported as Draft for reviewer completion, but cannot be
-                  published until cited.
+                  published until cited with permitted textbook or regulatory source metadata.
                 </p>
+                <ul className="list-disc pl-4 text-[11px] text-muted-foreground space-y-0.5">
+                  {preview.missingRefSamples.slice(0, 5).map((sample, idx) => (
+                    <li key={idx}>
+                      <span className="font-medium text-foreground">{sample.fieldLabel}:</span>{' '}
+                      {sample.detail}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 

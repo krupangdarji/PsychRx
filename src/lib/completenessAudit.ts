@@ -7,6 +7,7 @@ import {
   MONOGRAPH_STATEMENT_FIELDS,
   type ContentStatus,
   type DrugMonograph,
+  type UnsupportedSectionAcknowledgement,
 } from '@/src/types/clinical';
 
 export type SafetyCriticalCategory =
@@ -57,6 +58,7 @@ export interface ClinicalFieldAuditItem {
   entryCount: number;
   safetyCritical: boolean;
   safetyCategory?: SafetyCriticalCategory;
+  acknowledgement?: UnsupportedSectionAcknowledgement;
 }
 
 export interface MonographCompletenessAudit {
@@ -64,9 +66,14 @@ export interface MonographCompletenessAudit {
   emptyCount: number;
   totalCount: number;
   percentage: number;
+  acknowledgedCount: number;
+  unacknowledgedEmptyCount: number;
   fields: ClinicalFieldAuditItem[];
   missingFields: ClinicalFieldAuditItem[];
+  acknowledgedEmptyFields: ClinicalFieldAuditItem[];
+  unacknowledgedMissingFields: ClinicalFieldAuditItem[];
   missingSafetyCritical: ClinicalFieldAuditItem[];
+  unacknowledgedMissingSafetyCritical: ClinicalFieldAuditItem[];
   missingSafetyCategories: SafetyCriticalCategory[];
 }
 
@@ -77,7 +84,7 @@ export interface MonographGovernanceAudit {
     errorCount: number;
     errors: string[];
   };
-  /** Pillar 2: Textbook citation completeness across populated statements & rows */
+  /** Pillar 2: Source citation completeness across populated statements, rows & monograph references */
   citationCompleteness: {
     status: 'no_content' | 'complete' | 'issues_found';
     label: string;
@@ -86,7 +93,7 @@ export interface MonographGovernanceAudit {
     criticalIssueCount: number;
     issues: MissingReferenceIssue[];
   };
-  /** Pillar 3: Clinical content population completeness across all 33 clinical fields */
+  /** Pillar 3: Clinical content population completeness across all 32 clinical content fields */
   contentCompleteness: MonographCompletenessAudit;
   /** Pillar 4: Clinical reviewer verification & workflow status */
   reviewerVerification: {
@@ -106,13 +113,20 @@ function hasValidStatements(list: Array<{ text?: string }> | undefined): number 
 }
 
 /**
- * Computes clinical content completeness across all 33 structured clinical content fields
- * of a DrugMonograph (formulations + 29 clinical statement fields + receptorActivity + cypProfile + references).
- * Never invents or mutates clinical data.
+ * Computes clinical content completeness across all 32 structured clinical content fields
+ * of a DrugMonograph (formulations + 29 clinical statement fields + receptorActivity + cypProfile).
+ * Never invents or mutates clinical data; preserves empty counts even when sections are acknowledged.
  */
 export function auditMonographCompleteness(
   monograph: Omit<DrugMonograph, 'updatedByUid' | 'createdAt' | 'updatedAt'> | DrugMonograph
 ): MonographCompletenessAudit {
+  const ackByKey = new Map<string, UnsupportedSectionAcknowledgement>();
+  for (const ack of monograph.unsupportedSectionAcknowledgements || []) {
+    if (ack?.fieldKey) {
+      ackByKey.set(ack.fieldKey, ack);
+    }
+  }
+
   const fields: ClinicalFieldAuditItem[] = [];
 
   const formulationsCount = Array.isArray(monograph.formulations)
@@ -126,6 +140,7 @@ export function auditMonographCompleteness(
     populated: formulationsCount > 0,
     entryCount: formulationsCount,
     safetyCritical: false,
+    acknowledgement: formulationsCount === 0 ? ackByKey.get('formulations') : undefined,
   });
 
   for (const fieldDef of MONOGRAPH_STATEMENT_FIELDS) {
@@ -140,6 +155,7 @@ export function auditMonographCompleteness(
       entryCount: count,
       safetyCritical: Boolean(safetyCategory),
       safetyCategory,
+      acknowledgement: count === 0 ? ackByKey.get(fieldDef.key) : undefined,
     });
   }
 
@@ -154,6 +170,7 @@ export function auditMonographCompleteness(
     populated: receptorCount > 0,
     entryCount: receptorCount,
     safetyCritical: false,
+    acknowledgement: receptorCount === 0 ? ackByKey.get('receptorActivity') : undefined,
   });
 
   const cypCount = Array.isArray(monograph.cypProfile)
@@ -167,6 +184,7 @@ export function auditMonographCompleteness(
     populated: cypCount > 0,
     entryCount: cypCount,
     safetyCritical: false,
+    acknowledgement: cypCount === 0 ? ackByKey.get('cypProfile') : undefined,
   });
 
   const totalCount = fields.length;
@@ -174,7 +192,12 @@ export function auditMonographCompleteness(
   const emptyCount = totalCount - populatedCount;
   const percentage = totalCount > 0 ? Math.round((populatedCount / totalCount) * 100) : 0;
   const missingFields = fields.filter((f) => !f.populated);
+  const acknowledgedEmptyFields = missingFields.filter((f) => Boolean(f.acknowledgement));
+  const unacknowledgedMissingFields = missingFields.filter((f) => !f.acknowledgement);
   const missingSafetyCritical = missingFields.filter((f) => f.safetyCritical);
+  const unacknowledgedMissingSafetyCritical = missingSafetyCritical.filter(
+    (f) => !f.acknowledgement
+  );
   const missingSafetyCategories = Array.from(
     new Set(
       missingSafetyCritical
@@ -188,9 +211,14 @@ export function auditMonographCompleteness(
     emptyCount,
     totalCount,
     percentage,
+    acknowledgedCount: acknowledgedEmptyFields.length,
+    unacknowledgedEmptyCount: unacknowledgedMissingFields.length,
     fields,
     missingFields,
+    acknowledgedEmptyFields,
+    unacknowledgedMissingFields,
     missingSafetyCritical,
+    unacknowledgedMissingSafetyCritical,
     missingSafetyCategories,
   };
 }
@@ -198,8 +226,8 @@ export function auditMonographCompleteness(
 /**
  * Evaluates all four distinct clinical governance dimensions for a drug monograph:
  * 1. JSON Schema Validity
- * 2. Citation Completeness (for populated statements/rows only; never claims complete when empty)
- * 3. Clinical Content Completeness
+ * 2. Citation Completeness (recalculates dynamically for textbook and approved regulatory sources)
+ * 3. Clinical Content Completeness (with explicit unsupported/non-applicable section acknowledgements)
  * 4. Clinical Reviewer Verification
  */
 export function auditMonographGovernance(
@@ -236,15 +264,16 @@ export function auditMonographGovernance(
 
   let citationStatus: 'no_content' | 'complete' | 'issues_found';
   let citationLabel: string;
-  if (auditedItemCount === 0) {
-    citationStatus = 'no_content';
-    citationLabel = 'No populated statements to cite';
-  } else if (citationIssues.length === 0) {
-    citationStatus = 'complete';
-    citationLabel = `Cited (${auditedItemCount} populated ${auditedItemCount === 1 ? 'item' : 'items'})`;
-  } else {
+  if (citationIssues.length > 0) {
     citationStatus = 'issues_found';
     citationLabel = `${citationIssues.length} citation ${citationIssues.length === 1 ? 'flag' : 'flags'}`;
+  } else if (auditedItemCount === 0 && (monograph.references?.length || 0) === 0) {
+    citationStatus = 'no_content';
+    citationLabel = 'No populated statements to cite';
+  } else {
+    citationStatus = 'complete';
+    const displayCount = auditedItemCount > 0 ? auditedItemCount : monograph.references?.length || 0;
+    citationLabel = `Cited (${displayCount} ${auditedItemCount > 0 ? 'populated ' : 'monograph '}${displayCount === 1 ? 'item' : 'items'})`;
   }
 
   // 4. Clinical Reviewer Verification

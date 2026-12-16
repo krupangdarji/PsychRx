@@ -1,8 +1,8 @@
-import type { PermittedTextbookRecord } from '@/src/types/clinical';
+import type { PermittedTextbookRecord, ReferenceSourceType } from '@/src/types/clinical';
 
 /**
- * Permitted psychopharmacology textbook registry.
- * Edition numbers, publication years, editors, chapters, and page numbers are intentionally
+ * Permitted psychopharmacology reference registry (approved textbooks and official regulatory prescribing information).
+ * Textbook edition numbers, publication years, editors, chapters, and page numbers are intentionally
  * left empty until verified and supplied by the developer from legally accessed source material.
  */
 export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
@@ -10,6 +10,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'stahls-essential-psychopharmacology',
     title: "Stahl's Essential Psychopharmacology",
     shortCode: 'STAHL-EP',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -22,6 +23,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'stahls-prescribers-guide',
     title: "Stahl's Essential Psychopharmacology: Prescriber's Guide",
     shortCode: 'STAHL-PG',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -34,6 +36,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'maudsley-prescribing-guidelines',
     title: 'The Maudsley Prescribing Guidelines in Psychiatry',
     shortCode: 'MAUDSLEY-PG',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -46,6 +49,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'kaplan-sadock-comprehensive',
     title: "Kaplan & Sadock's Comprehensive Textbook of Psychiatry",
     shortCode: 'KS-CTP',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -58,6 +62,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'kaplan-sadock-synopsis',
     title: "Kaplan & Sadock's Synopsis of Psychiatry",
     shortCode: 'KS-SYN',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -70,6 +75,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'goodman-gilman',
     title: "Goodman & Gilman's The Pharmacological Basis of Therapeutics",
     shortCode: 'GG-PBT',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -82,6 +88,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'apa-textbook-psychopharmacology',
     title: 'The APA Publishing Textbook of Psychopharmacology',
     shortCode: 'APA-PP',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -94,6 +101,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'maudsley-deprescribing-guidelines',
     title: 'The Maudsley Deprescribing Guidelines',
     shortCode: 'MAUDSLEY-DP',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -106,6 +114,7 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     id: 'maudsley-physical-health-guidelines',
     title: 'The Maudsley Practice Guidelines for Physical Health Conditions in Psychiatry',
     shortCode: 'MAUDSLEY-PH',
+    sourceType: 'textbook',
     authorsOrEditors: '',
     edition: '',
     publicationYear: '',
@@ -114,12 +123,54 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     status: 'published',
     notes: 'Approved medical comorbidity and physical health monitoring reference.',
   },
+  {
+    id: 'mogadon-5mg-uk-smpc',
+    title: 'Mogadon 5 mg Tablets — UK Summary of Product Characteristics',
+    shortCode: 'UK-SmPC-MOG5',
+    sourceType: 'regulatory_product_information',
+    authorsOrEditors: 'Viatris Products Limited',
+    edition: '',
+    publicationYear: '',
+    publisher: 'Viatris Products Limited',
+    jurisdiction: 'United Kingdom',
+    revisionDate: '',
+    officialSourceUrl: 'https://www.medicines.org.uk/emc/product/3901/smpc',
+    permitted: true,
+    status: 'published',
+    notes:
+      'Approved official regulatory product information (UK Summary of Product Characteristics). Citations require source title, publisher, revision date, document section number, and official source URL; never automatically marked clinically verified.',
+  },
 ];
 
 export const PERMITTED_TEXTBOOK_TITLES = PERMITTED_TEXTBOOKS_REGISTRY.map((t) => t.title);
 
+export function findPermittedSource(
+  title: string,
+  extraSources: PermittedTextbookRecord[] = []
+): PermittedTextbookRecord | undefined {
+  const normalized = title.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return [...PERMITTED_TEXTBOOKS_REGISTRY, ...extraSources].find(
+    (item) => item.permitted && item.title.trim().toLowerCase() === normalized
+  );
+}
+
+export function isRegulatorySourceType(sourceType?: string): boolean {
+  if (!sourceType) return false;
+  const normalized = sourceType.trim().toLowerCase();
+  return (
+    normalized === 'regulatory_product_information' ||
+    normalized === 'regulatory product information'
+  );
+}
+
+export function formatReferenceSourceType(sourceType?: ReferenceSourceType | string): string {
+  return isRegulatorySourceType(sourceType) ? 'Regulatory product information' : 'Textbook';
+}
+
 export const EMPTY_STATE_MESSAGE = 'Clinical content awaiting textbook verification.';
 export const PENDING_REFERENCE_MESSAGE = 'Textbook reference pending.';
+export const PENDING_REGULATORY_REFERENCE_MESSAGE = 'Regulatory citation metadata pending.';
 export const NO_REFERENCED_DATA_MESSAGE = 'No referenced data available';
 export const VERIFIED_DATA_UNAVAILABLE_MESSAGE = 'Verified clinical data unavailable.';
 export const MISSING_DATA_RISK_NOTICE =

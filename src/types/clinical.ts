@@ -2,15 +2,32 @@ export type ContentStatus = 'draft' | 'pending_review' | 'verified' | 'published
 
 export type ClinicalSeverity = 'standard' | 'caution' | 'high_risk' | 'contraindicated';
 
+export type ReferenceSourceType = 'textbook' | 'regulatory_product_information';
+
+export type UnsupportedSectionReason = 'unsupported_in_sources' | 'not_applicable';
+
+export interface UnsupportedSectionAcknowledgement {
+  fieldKey: string;
+  reason: UnsupportedSectionReason;
+  note?: string;
+  acknowledgedBy: string;
+  acknowledgedAt: string;
+}
+
 export interface TextbookCitation {
   id: string;
   textbookTitle: string;
+  sourceType?: ReferenceSourceType;
   authorOrEditor: string;
   edition: string;
   publicationYear: string;
   chapter: string;
   section: string;
   pageNumber: string;
+  publisher?: string;
+  jurisdiction?: string;
+  revisionDate?: string;
+  officialSourceUrl?: string;
   verificationStatus: ContentStatus;
   reviewDate: string;
   notes?: string;
@@ -99,6 +116,7 @@ export interface DrugMonograph {
   lastReviewedDate: string;
   version: number;
   interoperabilityCodes?: DrugInteroperability;
+  unsupportedSectionAcknowledgements?: UnsupportedSectionAcknowledgement[];
   createdAt?: string;
   updatedAt?: string;
   updatedByUid: string;
@@ -141,10 +159,14 @@ export interface PermittedTextbookRecord {
   id: string;
   title: string;
   shortCode: string;
+  sourceType?: ReferenceSourceType;
   authorsOrEditors: string;
   edition: string;
   publicationYear: string;
   publisher: string;
+  jurisdiction?: string;
+  revisionDate?: string;
+  officialSourceUrl?: string;
   permitted: boolean;
   status: ContentStatus;
   notes?: string;

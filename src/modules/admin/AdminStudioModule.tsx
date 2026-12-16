@@ -25,7 +25,12 @@ import { Input } from '@/src/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { Textarea } from '@/src/components/ui/textarea';
 import { useClinical } from '@/src/context/ClinicalContext';
-import { PENDING_REFERENCE_MESSAGE, PERMITTED_TEXTBOOK_TITLES } from '@/src/data/permittedTextbooks';
+import {
+  findPermittedSource,
+  isRegulatorySourceType,
+  PENDING_REFERENCE_MESSAGE,
+  PERMITTED_TEXTBOOK_TITLES,
+} from '@/src/data/permittedTextbooks';
 import {
   deleteClinicalEntry,
   deleteDrugMonograph,
@@ -48,6 +53,8 @@ import type {
   ContentStatus,
   DrugMonograph,
   PermittedTextbookRecord,
+  TextbookCitation,
+  UnsupportedSectionReason,
 } from '@/src/types/clinical';
 
 const MODULE_TYPES: Array<{ value: ClinicalModuleType; label: string }> = [
@@ -102,10 +109,15 @@ export const AdminStudioModule: React.FC = () => {
   const [entryPage, setEntryPage] = useState('');
   const [entryEdition, setEntryEdition] = useState('');
   const [entryYear, setEntryYear] = useState('');
+  const [entrySection, setEntrySection] = useState('');
+  const [entryPublisher, setEntryPublisher] = useState('');
+  const [entryRevisionDate, setEntryRevisionDate] = useState('');
+  const [entryOfficialUrl, setEntryOfficialUrl] = useState('');
   const [entrySeverity, setEntrySeverity] = useState<ClinicalSeverity>('standard');
   const [entryStatus, setEntryStatus] = useState<ContentStatus>('draft');
+  const [savingAuditAcks, setSavingAuditAcks] = useState(false);
 
-  // Textbook metadata editing state
+  // Textbook / regulatory source metadata editing state
   const [editingBook, setEditingBook] = useState<PermittedTextbookRecord | null>(null);
 
   const filteredDrugs = useMemo(() => {
@@ -245,6 +257,10 @@ export const AdminStudioModule: React.FC = () => {
     setEntryEdition('');
     setEntryYear('');
     setEntryPage('');
+    setEntrySection('');
+    setEntryPublisher('');
+    setEntryRevisionDate('');
+    setEntryOfficialUrl('');
     setEntrySeverity('standard');
     setEntryStatus('draft');
     setEntryModalOpen(true);
@@ -253,16 +269,28 @@ export const AdminStudioModule: React.FC = () => {
   const handleSaveEntry = async () => {
     if (!entryTitle.trim()) return;
     const id = editingEntry?.id || `${entryModule}-${toSlug(entryTitle)}-${Date.now().toString(36)}`;
-    const citation = {
+    const matchedSource = findPermittedSource(entryTextbook);
+    const isReg = matchedSource?.sourceType === 'regulatory_product_information';
+    const citation: TextbookCitation = {
       id: `ref-${Date.now()}`,
       textbookTitle: entryTextbook,
+      sourceType: isReg ? 'regulatory_product_information' : 'textbook',
       authorOrEditor: '',
       edition: entryEdition,
       publicationYear: entryYear,
       chapter: '',
-      section: '',
+      section: entrySection,
       pageNumber: entryPage,
-      verificationStatus: entryStatus,
+      ...(isReg
+        ? {
+            publisher: entryPublisher || matchedSource?.publisher || '',
+            jurisdiction: matchedSource?.jurisdiction || '',
+            revisionDate: entryRevisionDate,
+            officialSourceUrl: entryOfficialUrl || matchedSource?.officialSourceUrl || '',
+          }
+        : {}),
+      // Never auto-verify regulatory references
+      verificationStatus: isReg && entryStatus === 'verified' ? 'draft' : entryStatus,
       reviewDate: new Date().toISOString().slice(0, 10),
     };
     await saveClinicalEntry({
@@ -363,7 +391,7 @@ export const AdminStudioModule: React.FC = () => {
           <TabsTrigger value="import">JSON Import & Export</TabsTrigger>
           <TabsTrigger value="monographs">Drug Monographs ({allDrugsAdmin.length})</TabsTrigger>
           <TabsTrigger value="entries">Clinical Module Entries ({allEntriesAdmin.length})</TabsTrigger>
-          <TabsTrigger value="textbooks">Textbook Metadata ({textbooks.length})</TabsTrigger>
+          <TabsTrigger value="textbooks">Reference Sources ({textbooks.length})</TabsTrigger>
           <TabsTrigger value="revisions">Revision History ({revisions.length})</TabsTrigger>
         </TabsList>
 
@@ -638,37 +666,49 @@ export const AdminStudioModule: React.FC = () => {
           )}
         </TabsContent>
 
-        {/* Tab 4: Textbook Metadata Editor */}
+        {/* Tab 4: Reference Sources (Textbooks & Regulatory) Metadata Editor */}
         <TabsContent value="textbooks" className="space-y-4">
           <div className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-muted-foreground">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Textbook Title</th>
-                  <th className="px-4 py-3 font-medium">Author / Editor</th>
-                  <th className="px-4 py-3 font-medium">Edition & Year</th>
+                  <th className="px-4 py-3 font-medium">Source Title</th>
+                  <th className="px-4 py-3 font-medium">Type</th>
+                  <th className="px-4 py-3 font-medium">Author / Publisher</th>
+                  <th className="px-4 py-3 font-medium">Edition / Official Source</th>
                   <th className="px-4 py-3 font-medium text-right">Edit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {textbooks.map((book) => (
-                  <tr key={book.id} className="hover:bg-muted/20">
-                    <td className="px-4 py-3 font-medium text-foreground">{book.title}</td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
-                    </td>
-                    <td className="px-4 py-3 font-mono tabular-nums text-muted-foreground">
-                      {book.edition || book.publicationYear
-                        ? `${book.edition || '—'} / ${book.publicationYear || '—'}`
-                        : PENDING_REFERENCE_MESSAGE}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <Button variant="outline" size="sm" onClick={() => setEditingBook({ ...book })}>
-                        Update Edition
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
+                {textbooks.map((book) => {
+                  const isReg = isRegulatorySourceType(book.sourceType);
+                  return (
+                    <tr key={book.id} className="hover:bg-muted/20">
+                      <td className="px-4 py-3 font-medium text-foreground">{book.title}</td>
+                      <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                        {isReg ? 'Regulatory product info' : 'Textbook'}
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {isReg
+                          ? book.publisher || book.authorsOrEditors || PENDING_REFERENCE_MESSAGE
+                          : book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-muted-foreground">
+                        {isReg
+                          ? [book.jurisdiction, book.revisionDate].filter(Boolean).join(' · ') ||
+                            'Section & URL cited per entry'
+                          : book.edition || book.publicationYear
+                            ? `${book.edition || '—'} / ${book.publicationYear || '—'}`
+                            : PENDING_REFERENCE_MESSAGE}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <Button variant="outline" size="sm" onClick={() => setEditingBook({ ...book })}>
+                          Update Metadata
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -774,33 +814,119 @@ export const AdminStudioModule: React.FC = () => {
               Clinical Content Completeness Audit — {auditingDrug?.genericName}
             </DialogTitle>
             <DialogDescription>
-              Distinguishes JSON schema validity, textbook citation completeness, clinical content
-              completeness, and clinical reviewer verification.
+              Distinguishes JSON schema validity, textbook & regulatory citation completeness,
+              clinical content completeness, and clinical reviewer verification.
             </DialogDescription>
           </DialogHeader>
-          {auditingDrug && (
-            <div className="space-y-4">
-              <CompletenessAuditPanel audit={auditMonographGovernance(auditingDrug)} />
-              <div className="flex justify-end gap-2 border-t border-border pt-4">
-                <Button variant="outline" size="sm" onClick={() => setAuditingDrug(null)}>
-                  Close
-                </Button>
-                <Button
-                  variant="default"
-                  size="sm"
-                  onClick={() => {
-                    const target = auditingDrug;
-                    setAuditingDrug(null);
-                    setEditingDrug(target);
-                    setEditorOpen(true);
+          {auditingDrug && (() => {
+            const audit = auditMonographGovernance(auditingDrug);
+            return (
+              <div className="space-y-4">
+                <CompletenessAuditPanel
+                  audit={audit}
+                  onAcknowledgeSection={(
+                    fieldKey: string,
+                    reason: UnsupportedSectionReason,
+                    note?: string
+                  ) => {
+                    const reviewer =
+                      auditingDrug.reviewerName || user.displayName || user.email || 'Dr. Krupang Darji';
+                    const ackDate = new Date().toISOString().slice(0, 10);
+                    setAuditingDrug((prev) => {
+                      if (!prev) return prev;
+                      const rest = (prev.unsupportedSectionAcknowledgements || []).filter(
+                        (a) => a.fieldKey !== fieldKey
+                      );
+                      return {
+                        ...prev,
+                        unsupportedSectionAcknowledgements: [
+                          ...rest,
+                          {
+                            fieldKey,
+                            reason,
+                            ...(note ? { note } : {}),
+                            acknowledgedBy: reviewer,
+                            acknowledgedAt: ackDate,
+                          },
+                        ],
+                      };
+                    });
                   }}
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  Edit Monograph
-                </Button>
+                  onRemoveAcknowledgement={(fieldKey: string) =>
+                    setAuditingDrug((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            unsupportedSectionAcknowledgements: (
+                              prev.unsupportedSectionAcknowledgements || []
+                            ).filter((a) => a.fieldKey !== fieldKey),
+                          }
+                        : prev
+                    )
+                  }
+                />
+
+                {audit.citationCompleteness.issues.length > 0 && (
+                  <div className="space-y-2 rounded-md border border-amber-500/35 bg-amber-50/40 p-3.5 text-xs dark:bg-amber-950/20">
+                    <p className="font-semibold text-foreground">
+                      Recalculated Citation Flags ({audit.citationCompleteness.issues.length})
+                    </p>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {audit.citationCompleteness.issues.map((issue, idx) => (
+                        <div key={idx} className="border-t border-border/50 pt-1.5 first:border-t-0 first:pt-0">
+                          <span className="font-semibold text-foreground">{issue.fieldLabel}: </span>
+                          <span className="text-muted-foreground">{issue.detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
+                  <Button variant="outline" size="sm" onClick={() => setAuditingDrug(null)}>
+                    Close
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={savingAuditAcks}
+                    onClick={async () => {
+                      setSavingAuditAcks(true);
+                      try {
+                        await saveDrugMonograph(auditingDrug, {
+                          action: 'updated',
+                          previousStatus: auditingDrug.status,
+                          changeSummary: `Saved reviewer section acknowledgements (${(auditingDrug.unsupportedSectionAcknowledgements || []).length} section(s); status preserved as ${auditingDrug.status})`,
+                        });
+                        await refreshData();
+                        setActionNotice(
+                          `Saved section acknowledgements for "${auditingDrug.genericName}" (kept in ${auditingDrug.status}).`
+                        );
+                        setAuditingDrug(null);
+                      } finally {
+                        setSavingAuditAcks(false);
+                      }
+                    }}
+                  >
+                    {savingAuditAcks ? 'Saving...' : 'Save Acknowledgements'}
+                  </Button>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => {
+                      const target = auditingDrug;
+                      setAuditingDrug(null);
+                      setEditingDrug(target);
+                      setEditorOpen(true);
+                    }}
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    Edit Monograph
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -959,10 +1085,18 @@ export const AdminStudioModule: React.FC = () => {
               />
             </div>
             <div className="space-y-1 sm:col-span-2">
-              <label className="text-xs font-medium">Permitted Textbook Source</label>
+              <label className="text-xs font-medium">Permitted Source (Textbook or Regulatory)</label>
               <select
                 value={entryTextbook}
-                onChange={(e) => setEntryTextbook(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEntryTextbook(val);
+                  const matched = findPermittedSource(val);
+                  if (matched?.sourceType === 'regulatory_product_information') {
+                    if (!entryPublisher) setEntryPublisher(matched.publisher || '');
+                    if (!entryOfficialUrl) setEntryOfficialUrl(matched.officialSourceUrl || '');
+                  }
+                }}
                 className="h-10 w-full rounded-md border border-input bg-card px-3 text-xs text-foreground"
               >
                 {PERMITTED_TEXTBOOK_TITLES.map((t) => (
@@ -972,23 +1106,50 @@ export const AdminStudioModule: React.FC = () => {
                 ))}
               </select>
             </div>
-            <Input
-              value={entryEdition}
-              onChange={(e) => setEntryEdition(e.target.value)}
-              placeholder="Edition"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <Input
-                value={entryYear}
-                onChange={(e) => setEntryYear(e.target.value)}
-                placeholder="Year"
-              />
-              <Input
-                value={entryPage}
-                onChange={(e) => setEntryPage(e.target.value)}
-                placeholder="Page #"
-              />
-            </div>
+            {findPermittedSource(entryTextbook)?.sourceType === 'regulatory_product_information' ? (
+              <>
+                <Input
+                  value={entryPublisher}
+                  onChange={(e) => setEntryPublisher(e.target.value)}
+                  placeholder="Publisher *"
+                />
+                <Input
+                  value={entryRevisionDate}
+                  onChange={(e) => setEntryRevisionDate(e.target.value)}
+                  placeholder="SmPC Revision Date *"
+                />
+                <Input
+                  value={entrySection}
+                  onChange={(e) => setEntrySection(e.target.value)}
+                  placeholder="Document Section # *"
+                />
+                <Input
+                  value={entryOfficialUrl}
+                  onChange={(e) => setEntryOfficialUrl(e.target.value)}
+                  placeholder="Official Source URL *"
+                />
+              </>
+            ) : (
+              <>
+                <Input
+                  value={entryEdition}
+                  onChange={(e) => setEntryEdition(e.target.value)}
+                  placeholder="Edition *"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    value={entryYear}
+                    onChange={(e) => setEntryYear(e.target.value)}
+                    placeholder="Year *"
+                  />
+                  <Input
+                    value={entryPage}
+                    onChange={(e) => setEntryPage(e.target.value)}
+                    placeholder="Page # *"
+                  />
+                </div>
+              </>
+            )}
           </div>
           <div className="mt-5 flex justify-end gap-2">
             <Button variant="outline" size="sm" onClick={() => setEntryModalOpen(false)}>
@@ -1001,11 +1162,11 @@ export const AdminStudioModule: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Textbook Metadata Edit Dialog */}
+      {/* Textbook & Regulatory Source Metadata Edit Dialog */}
       <Dialog open={Boolean(editingBook)} onOpenChange={(o) => !o && setEditingBook(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Update Textbook Edition Metadata</DialogTitle>
+            <DialogTitle>Update Reference Source Metadata</DialogTitle>
             <DialogDescription>{editingBook?.title}</DialogDescription>
           </DialogHeader>
           {editingBook && (
@@ -1015,22 +1176,54 @@ export const AdminStudioModule: React.FC = () => {
                 onChange={(e) =>
                   setEditingBook({ ...editingBook, authorsOrEditors: e.target.value })
                 }
-                placeholder="Author(s) or Editor(s)"
+                placeholder={
+                  isRegulatorySourceType(editingBook.sourceType)
+                    ? 'Marketing Authorisation Holder / Authority'
+                    : 'Author(s) or Editor(s)'
+                }
               />
-              <div className="grid grid-cols-2 gap-3">
-                <Input
-                  value={editingBook.edition}
-                  onChange={(e) => setEditingBook({ ...editingBook, edition: e.target.value })}
-                  placeholder="Edition (e.g., 14th)"
-                />
-                <Input
-                  value={editingBook.publicationYear}
-                  onChange={(e) =>
-                    setEditingBook({ ...editingBook, publicationYear: e.target.value })
-                  }
-                  placeholder="Publication Year"
-                />
-              </div>
+              {isRegulatorySourceType(editingBook.sourceType) ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input
+                      value={editingBook.jurisdiction || ''}
+                      onChange={(e) =>
+                        setEditingBook({ ...editingBook, jurisdiction: e.target.value })
+                      }
+                      placeholder="Jurisdiction (e.g., United Kingdom)"
+                    />
+                    <Input
+                      value={editingBook.revisionDate || ''}
+                      onChange={(e) =>
+                        setEditingBook({ ...editingBook, revisionDate: e.target.value })
+                      }
+                      placeholder="SmPC Revision Date"
+                    />
+                  </div>
+                  <Input
+                    value={editingBook.officialSourceUrl || ''}
+                    onChange={(e) =>
+                      setEditingBook({ ...editingBook, officialSourceUrl: e.target.value })
+                    }
+                    placeholder="Official Source URL (https://...)"
+                  />
+                </>
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    value={editingBook.edition}
+                    onChange={(e) => setEditingBook({ ...editingBook, edition: e.target.value })}
+                    placeholder="Edition (e.g., 14th)"
+                  />
+                  <Input
+                    value={editingBook.publicationYear}
+                    onChange={(e) =>
+                      setEditingBook({ ...editingBook, publicationYear: e.target.value })
+                    }
+                    placeholder="Publication Year"
+                  />
+                </div>
+              )}
               <Input
                 value={editingBook.publisher}
                 onChange={(e) => setEditingBook({ ...editingBook, publisher: e.target.value })}
@@ -1049,7 +1242,7 @@ export const AdminStudioModule: React.FC = () => {
                     await refreshData();
                   }}
                 >
-                  Save Textbook Metadata
+                  Save Source Metadata
                 </Button>
               </div>
             </div>

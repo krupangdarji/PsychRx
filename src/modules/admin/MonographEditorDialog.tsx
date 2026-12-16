@@ -13,6 +13,7 @@ import { Input } from '@/src/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { Textarea } from '@/src/components/ui/textarea';
 import {
+  findPermittedSource,
   NO_REFERENCED_DATA_MESSAGE,
   PERMITTED_TEXTBOOK_TITLES,
 } from '@/src/data/permittedTextbooks';
@@ -22,7 +23,7 @@ import {
   auditMonographGovernance,
   SAFETY_CRITICAL_CATEGORY_LABELS,
 } from '@/src/lib/completenessAudit';
-import { canPublishMonograph, toSlug } from '@/src/lib/validation';
+import { canPublishMonograph, resolveCitationSourceType, toSlug } from '@/src/lib/validation';
 import {
   MONOGRAPH_STATEMENT_FIELDS,
   type ClinicalSeverity,
@@ -33,6 +34,7 @@ import {
   type MonographStatementFieldKey,
   type ReceptorActivityItem,
   type TextbookCitation,
+  type UnsupportedSectionReason,
 } from '@/src/types/clinical';
 
 interface MonographEditorDialogProps {
@@ -46,6 +48,7 @@ function makeCitation(): TextbookCitation {
   return {
     id: `ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     textbookTitle: PERMITTED_TEXTBOOK_TITLES[0],
+    sourceType: 'textbook',
     authorOrEditor: '',
     edition: '',
     publicationYear: '',
@@ -56,6 +59,161 @@ function makeCitation(): TextbookCitation {
     reviewDate: new Date().toISOString().slice(0, 10),
   };
 }
+
+function applySourceSelection(ref: TextbookCitation, nextTitle: string): TextbookCitation {
+  const matched = findPermittedSource(nextTitle);
+  if (matched?.sourceType === 'regulatory_product_information') {
+    return {
+      ...ref,
+      textbookTitle: nextTitle,
+      sourceType: 'regulatory_product_information',
+      publisher: ref.publisher?.trim() ? ref.publisher : matched.publisher || '',
+      jurisdiction: ref.jurisdiction?.trim() ? ref.jurisdiction : matched.jurisdiction || '',
+      officialSourceUrl: ref.officialSourceUrl?.trim()
+        ? ref.officialSourceUrl
+        : matched.officialSourceUrl || '',
+      // Never automatically promote regulatory citations to verified
+      verificationStatus:
+        ref.verificationStatus === 'published' || ref.verificationStatus === 'verified'
+          ? ref.verificationStatus
+          : 'draft',
+    };
+  }
+  return {
+    ...ref,
+    textbookTitle: nextTitle,
+    sourceType: 'textbook',
+  };
+}
+
+const CitationEditorCard: React.FC<{
+  citation: TextbookCitation;
+  onChange: (next: TextbookCitation) => void;
+  onRemove: () => void;
+}> = ({ citation, onChange, onRemove }) => {
+  const isRegulatory = resolveCitationSourceType(citation) === 'regulatory_product_information';
+
+  return (
+    <div className="grid gap-2 rounded bg-muted/40 p-2.5 sm:grid-cols-3">
+      <select
+        value={citation.textbookTitle}
+        onChange={(e) => onChange(applySourceSelection(citation, e.target.value))}
+        className="h-9 rounded border border-input bg-card px-2 text-xs text-foreground sm:col-span-2"
+      >
+        {!PERMITTED_TEXTBOOK_TITLES.some(
+          (t) => t.toLowerCase() === citation.textbookTitle.trim().toLowerCase()
+        ) &&
+          citation.textbookTitle.trim() && (
+            <option value={citation.textbookTitle}>{citation.textbookTitle} (Unlisted)</option>
+          )}
+        {PERMITTED_TEXTBOOK_TITLES.map((title) => (
+          <option key={title} value={title}>
+            {title}
+          </option>
+        ))}
+      </select>
+
+      <select
+        value={citation.verificationStatus}
+        onChange={(e) =>
+          onChange({ ...citation, verificationStatus: e.target.value as ContentStatus })
+        }
+        aria-label="Citation verification status"
+        className="h-9 rounded border border-input bg-card px-2 text-xs text-foreground"
+      >
+        <option value="draft">Citation: Draft (Unverified)</option>
+        <option value="pending_review">Citation: Pending Review</option>
+        <option value="verified">Citation: Clinically Verified</option>
+        <option value="published">Citation: Published</option>
+      </select>
+
+      {isRegulatory ? (
+        <>
+          <Input
+            className="h-9 text-xs"
+            value={citation.publisher || ''}
+            onChange={(e) => onChange({ ...citation, publisher: e.target.value })}
+            placeholder="Publisher * (e.g., Viatris Products Limited)"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.jurisdiction || ''}
+            onChange={(e) => onChange({ ...citation, jurisdiction: e.target.value })}
+            placeholder="Jurisdiction (e.g., United Kingdom)"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.revisionDate || ''}
+            onChange={(e) => onChange({ ...citation, revisionDate: e.target.value })}
+            placeholder="SmPC Revision Date * (YYYY-MM-DD)"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.section}
+            onChange={(e) => onChange({ ...citation, section: e.target.value })}
+            placeholder="Document Section # * (e.g., 4.1, 4.4)"
+          />
+          <Input
+            className="h-9 text-xs sm:col-span-2"
+            value={citation.officialSourceUrl || ''}
+            onChange={(e) => onChange({ ...citation, officialSourceUrl: e.target.value })}
+            placeholder="Official Source URL * (https://...)"
+          />
+        </>
+      ) : (
+        <>
+          <Input
+            className="h-9 text-xs"
+            value={citation.authorOrEditor}
+            onChange={(e) => onChange({ ...citation, authorOrEditor: e.target.value })}
+            placeholder="Author / Editor"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.edition}
+            onChange={(e) => onChange({ ...citation, edition: e.target.value })}
+            placeholder="Edition *"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.publicationYear}
+            onChange={(e) => onChange({ ...citation, publicationYear: e.target.value })}
+            placeholder="Publication Year *"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.chapter}
+            onChange={(e) => onChange({ ...citation, chapter: e.target.value })}
+            placeholder="Chapter"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.section}
+            onChange={(e) => onChange({ ...citation, section: e.target.value })}
+            placeholder="Section"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.pageNumber}
+            onChange={(e) => onChange({ ...citation, pageNumber: e.target.value })}
+            placeholder="Printed Page # *"
+          />
+        </>
+      )}
+
+      <div className="flex items-center justify-between gap-2 sm:col-span-3">
+        <span className="text-[11px] text-muted-foreground">
+          {isRegulatory
+            ? 'Regulatory reference: requires title, publisher, revision date, section #, and official URL.'
+            : 'Textbook reference: requires permitted title, edition, publication year, and printed page #.'}
+        </span>
+        <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+        </Button>
+      </div>
+    </div>
+  );
+};
 
 function makeStatement(): ClinicalStatement {
   return {
@@ -211,8 +369,8 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
             {initialMonograph ? `Edit Monograph: ${initialMonograph.genericName}` : 'Create Drug Monograph'}
           </DialogTitle>
           <DialogDescription>
-            Every clinical statement must be paraphrased from an approved textbook and linked to a
-            structured citation prior to publishing.
+            Every clinical statement must be paraphrased from an approved textbook or official
+            regulatory source and linked to a structured citation prior to publishing.
           </DialogDescription>
         </DialogHeader>
 
@@ -523,114 +681,25 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
                       </div>
 
                       {stmt.references.map((ref, rIdx) => (
-                        <div key={ref.id} className="grid gap-2 rounded bg-muted/40 p-2.5 sm:grid-cols-3">
-                          <select
-                            value={ref.textbookTitle}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, textbookTitle: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            className="h-9 rounded border border-input bg-card px-2 text-xs text-foreground sm:col-span-2"
-                          >
-                            {PERMITTED_TEXTBOOK_TITLES.map((title) => (
-                              <option key={title} value={title}>
-                                {title}
-                              </option>
-                            ))}
-                          </select>
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.authorOrEditor}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, authorOrEditor: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Author / Editor"
-                          />
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.edition}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, edition: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Edition"
-                          />
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.publicationYear}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, publicationYear: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Year"
-                          />
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.chapter}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, chapter: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Chapter"
-                          />
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.section}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, section: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Section"
-                          />
-                          <Input
-                            className="h-9 text-xs"
-                            value={ref.pageNumber}
-                            onChange={(e) => {
-                              const next = [...activeStatements];
-                              const nextRefs = [...stmt.references];
-                              nextRefs[rIdx] = { ...ref, pageNumber: e.target.value };
-                              next[sIdx] = { ...stmt, references: nextRefs };
-                              updateFieldStatements(activeFieldKey, next);
-                            }}
-                            placeholder="Printed Page #"
-                          />
-                          <div className="flex items-center justify-end">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                const next = [...activeStatements];
-                                next[sIdx] = {
-                                  ...stmt,
-                                  references: stmt.references.filter((_, i) => i !== rIdx),
-                                };
-                                updateFieldStatements(activeFieldKey, next);
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                            </Button>
-                          </div>
-                        </div>
+                        <CitationEditorCard
+                          key={ref.id}
+                          citation={ref}
+                          onChange={(nextRef) => {
+                            const next = [...activeStatements];
+                            const nextRefs = [...stmt.references];
+                            nextRefs[rIdx] = nextRef;
+                            next[sIdx] = { ...stmt, references: nextRefs };
+                            updateFieldStatements(activeFieldKey, next);
+                          }}
+                          onRemove={() => {
+                            const next = [...activeStatements];
+                            next[sIdx] = {
+                              ...stmt,
+                              references: stmt.references.filter((_, i) => i !== rIdx),
+                            };
+                            updateFieldStatements(activeFieldKey, next);
+                          }}
+                        />
                       ))}
                     </div>
                   </div>
@@ -841,7 +910,7 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
           <TabsContent value="references" className="space-y-3">
             <div className="flex items-center justify-between">
               <p className="text-xs text-muted-foreground">
-                Monograph-level primary textbook references ({draft.references.length})
+                Monograph-level primary textbook & regulatory references ({draft.references.length})
               </p>
               <Button
                 type="button"
@@ -856,104 +925,60 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
               </Button>
             </div>
             {draft.references.map((ref, rIdx) => (
-              <div key={ref.id} className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-3">
-                <select
-                  value={ref.textbookTitle}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, textbookTitle: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  className="h-9 rounded border border-input bg-card px-2 text-xs text-foreground sm:col-span-2"
-                >
-                  {PERMITTED_TEXTBOOK_TITLES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.authorOrEditor}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, authorOrEditor: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Author / Editor"
-                />
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.edition}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, edition: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Edition"
-                />
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.publicationYear}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, publicationYear: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Publication Year"
-                />
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.chapter}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, chapter: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Chapter"
-                />
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.section}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, section: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Section"
-                />
-                <Input
-                  className="h-9 text-xs"
-                  value={ref.pageNumber}
-                  onChange={(e) => {
-                    const next = [...draft.references];
-                    next[rIdx] = { ...ref, pageNumber: e.target.value };
-                    setDraft((p) => ({ ...p, references: next }));
-                  }}
-                  placeholder="Printed Page #"
-                />
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setDraft((p) => ({
-                        ...p,
-                        references: p.references.filter((_, i) => i !== rIdx),
-                      }))
-                    }
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                  </Button>
-                </div>
-              </div>
+              <CitationEditorCard
+                key={ref.id}
+                citation={ref}
+                onChange={(nextRef) => {
+                  const next = [...draft.references];
+                  next[rIdx] = nextRef;
+                  setDraft((p) => ({ ...p, references: next }));
+                }}
+                onRemove={() =>
+                  setDraft((p) => ({
+                    ...p,
+                    references: p.references.filter((_, i) => i !== rIdx),
+                  }))
+                }
+              />
             ))}
           </TabsContent>
 
           {/* Audit Tab */}
           <TabsContent value="audit" className="space-y-4">
-            <CompletenessAuditPanel audit={governanceAudit} compact />
+            <CompletenessAuditPanel
+              audit={governanceAudit}
+              compact
+              onAcknowledgeSection={(fieldKey: string, reason: UnsupportedSectionReason, note?: string) => {
+                const reviewer = draft.reviewerName.trim() || 'Dr. Krupang Darji';
+                const ackDate = new Date().toISOString().slice(0, 10);
+                setDraft((p) => {
+                  const existing = (p.unsupportedSectionAcknowledgements || []).filter(
+                    (a) => a.fieldKey !== fieldKey
+                  );
+                  return {
+                    ...p,
+                    unsupportedSectionAcknowledgements: [
+                      ...existing,
+                      {
+                        fieldKey,
+                        reason,
+                        ...(note ? { note } : {}),
+                        acknowledgedBy: reviewer,
+                        acknowledgedAt: ackDate,
+                      },
+                    ],
+                  };
+                });
+              }}
+              onRemoveAcknowledgement={(fieldKey: string) =>
+                setDraft((p) => ({
+                  ...p,
+                  unsupportedSectionAcknowledgements: (
+                    p.unsupportedSectionAcknowledgements || []
+                  ).filter((a) => a.fieldKey !== fieldKey),
+                }))
+              }
+            />
 
             <div className="rounded-md border border-border bg-muted/40 p-4 text-xs space-y-1.5">
               <p className="font-semibold text-foreground">
@@ -988,7 +1013,7 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
             ) : missingIssues.length === 0 ? (
               <p className="text-xs text-teal-700 dark:text-teal-400">
                 All {governanceAudit.citationCompleteness.auditedItemCount} populated clinical
-                statement(s) have complete, permitted textbook citations.
+                statement(s) have complete, permitted textbook or regulatory citations.
               </p>
             ) : (
               <div className="space-y-2">

@@ -1,24 +1,54 @@
 import { z } from 'zod';
-import { PERMITTED_TEXTBOOK_TITLES } from '@/src/data/permittedTextbooks';
+import {
+  findPermittedSource,
+  isRegulatorySourceType,
+} from '@/src/data/permittedTextbooks';
 import {
   MONOGRAPH_STATEMENT_FIELDS,
   type ClinicalEntry,
   type DrugMonograph,
+  type ReferenceSourceType,
   type TextbookCitation,
 } from '@/src/types/clinical';
 
 export const contentStatusSchema = z.enum(['draft', 'pending_review', 'verified', 'published']);
 export const severitySchema = z.enum(['standard', 'caution', 'high_risk', 'contraindicated']);
 
+export const referenceSourceTypeSchema = z.preprocess((val) => {
+  if (typeof val !== 'string') return val;
+  const norm = val.trim().toLowerCase();
+  if (
+    norm === 'regulatory product information' ||
+    norm === 'regulatory_product_information'
+  ) {
+    return 'regulatory_product_information';
+  }
+  if (norm === 'textbook') return 'textbook';
+  return val;
+}, z.enum(['textbook', 'regulatory_product_information']));
+
+export const unsupportedSectionAcknowledgementSchema = z.object({
+  fieldKey: z.string().min(1).max(80),
+  reason: z.enum(['unsupported_in_sources', 'not_applicable']),
+  note: z.string().max(600).optional(),
+  acknowledgedBy: z.string().min(1).max(160),
+  acknowledgedAt: z.string().min(1).max(40),
+});
+
 export const textbookCitationSchema = z.object({
   id: z.string().min(1).max(128),
-  textbookTitle: z.string().min(1, 'Textbook title is required').max(240),
+  textbookTitle: z.string().min(1, 'Source title is required').max(240),
+  sourceType: referenceSourceTypeSchema.optional(),
   authorOrEditor: z.string().max(240).default(''),
   edition: z.string().max(60).default(''),
   publicationYear: z.string().max(20).default(''),
   chapter: z.string().max(160).default(''),
   section: z.string().max(200).default(''),
   pageNumber: z.string().max(60).default(''),
+  publisher: z.string().max(240).optional(),
+  jurisdiction: z.string().max(120).optional(),
+  revisionDate: z.string().max(40).optional(),
+  officialSourceUrl: z.string().max(500).optional(),
   verificationStatus: contentStatusSchema.default('draft'),
   reviewDate: z.string().max(40).default(''),
   notes: z.string().max(1000).optional(),
@@ -126,6 +156,10 @@ export const drugMonographImportSchema = z.object({
       linkedScaleIds: z.array(z.string().max(80)).max(20).optional(),
     })
     .optional(),
+  unsupportedSectionAcknowledgements: z
+    .array(unsupportedSectionAcknowledgementSchema)
+    .max(40)
+    .optional(),
 });
 
 export const clinicalEntryImportSchema = z.object({
@@ -181,23 +215,115 @@ export interface MissingReferenceIssue {
   fieldLabel: string;
   statementPreview: string;
   issue: 'no_reference' | 'incomplete_citation' | 'unapproved_textbook';
+  sourceType?: ReferenceSourceType;
   detail: string;
 }
 
 export function isPermittedTextbook(title: string): boolean {
-  const normalized = title.trim().toLowerCase();
-  return PERMITTED_TEXTBOOK_TITLES.some((allowed) => allowed.toLowerCase() === normalized);
+  return Boolean(findPermittedSource(title));
 }
 
-export function auditCitationCompleteness(citation: TextbookCitation): MissingReferenceIssue['issue'][] {
+export const isPermittedReferenceSource = isPermittedTextbook;
+
+export function resolveCitationSourceType(
+  citation: Pick<TextbookCitation, 'textbookTitle' | 'sourceType'>
+): ReferenceSourceType {
+  const matched = findPermittedSource(citation.textbookTitle || '');
+  if (matched) {
+    return matched.sourceType === 'regulatory_product_information'
+      ? 'regulatory_product_information'
+      : 'textbook';
+  }
+  return isRegulatorySourceType(citation.sourceType)
+    ? 'regulatory_product_information'
+    : 'textbook';
+}
+
+export function isValidOfficialSourceUrl(url?: string): boolean {
+  if (!url || !url.trim()) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export interface CitationValidationDetails {
+  sourceType: ReferenceSourceType;
+  isPermitted: boolean;
+  missingFields: string[];
+  issues: MissingReferenceIssue['issue'][];
+}
+
+export function getCitationValidationDetails(
+  citation: TextbookCitation
+): CitationValidationDetails {
+  const matched = findPermittedSource(citation.textbookTitle || '');
+  const sourceType = resolveCitationSourceType(citation);
+  const isPermitted = Boolean(matched);
   const issues: MissingReferenceIssue['issue'][] = [];
-  if (!isPermittedTextbook(citation.textbookTitle)) {
+  const missingFields: string[] = [];
+
+  if (!isPermitted) {
     issues.push('unapproved_textbook');
   }
-  if (!citation.edition?.trim() || !citation.publicationYear?.trim() || !citation.pageNumber?.trim()) {
+
+  if (sourceType === 'regulatory_product_information') {
+    if (!citation.textbookTitle?.trim()) missingFields.push('source title');
+    if (!citation.publisher?.trim()) missingFields.push('publisher');
+    if (!citation.revisionDate?.trim()) missingFields.push('revision date');
+    if (!citation.section?.trim()) missingFields.push('document section number');
+    if (!isValidOfficialSourceUrl(citation.officialSourceUrl)) {
+      missingFields.push('official source URL');
+    }
+  } else {
+    if (!citation.edition?.trim()) missingFields.push('edition');
+    if (!citation.publicationYear?.trim()) missingFields.push('publication year');
+    if (!citation.pageNumber?.trim()) missingFields.push('printed page number');
+  }
+
+  if (missingFields.length > 0) {
     issues.push('incomplete_citation');
   }
-  return issues;
+
+  return { sourceType, isPermitted, missingFields, issues };
+}
+
+export function auditCitationCompleteness(
+  citation: TextbookCitation
+): MissingReferenceIssue['issue'][] {
+  return getCitationValidationDetails(citation).issues;
+}
+
+function collectCitationIssues(
+  ref: TextbookCitation,
+  fieldLabel: string,
+  statementPreview: string,
+  out: MissingReferenceIssue[]
+) {
+  const details = getCitationValidationDetails(ref);
+  if (details.issues.includes('unapproved_textbook')) {
+    out.push({
+      fieldLabel,
+      statementPreview,
+      issue: 'unapproved_textbook',
+      sourceType: details.sourceType,
+      detail: `Source "${ref.textbookTitle}" is not in the permitted textbook or regulatory source registry.`,
+    });
+  }
+  if (details.issues.includes('incomplete_citation')) {
+    out.push({
+      fieldLabel,
+      statementPreview,
+      issue: 'incomplete_citation',
+      sourceType: details.sourceType,
+      detail:
+        details.sourceType === 'regulatory_product_information'
+          ? `Regulatory citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`
+          : `Textbook citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`,
+    });
+  }
 }
 
 export function detectMissingReferences(monograph: DrugMonograph): MissingReferenceIssue[] {
@@ -211,27 +337,11 @@ export function detectMissingReferences(monograph: DrugMonograph): MissingRefere
           fieldLabel: field.label,
           statementPreview: stmt.text.slice(0, 90),
           issue: 'no_reference',
-          detail: 'Clinical statement has no attached textbook reference.',
+          detail: 'Clinical statement has no attached textbook or regulatory reference.',
         });
       } else {
         for (const ref of stmt.references) {
-          const refIssues = auditCitationCompleteness(ref);
-          if (refIssues.includes('unapproved_textbook')) {
-            issues.push({
-              fieldLabel: field.label,
-              statementPreview: stmt.text.slice(0, 90),
-              issue: 'unapproved_textbook',
-              detail: `Source "${ref.textbookTitle}" is not in the permitted textbook list.`,
-            });
-          }
-          if (refIssues.includes('incomplete_citation')) {
-            issues.push({
-              fieldLabel: field.label,
-              statementPreview: stmt.text.slice(0, 90),
-              issue: 'incomplete_citation',
-              detail: `Citation "${ref.textbookTitle}" is missing edition, publication year, or printed page number.`,
-            });
-          }
+          collectCitationIssues(ref, field.label, stmt.text.slice(0, 90), issues);
         }
       }
     }
@@ -243,8 +353,17 @@ export function detectMissingReferences(monograph: DrugMonograph): MissingRefere
         fieldLabel: 'Receptor Activity',
         statementPreview: `${r.receptor} (${r.action})`,
         issue: 'no_reference',
-        detail: 'Receptor activity entry requires a textbook reference.',
+        detail: 'Receptor activity entry requires a permitted textbook or regulatory reference.',
       });
+    } else {
+      for (const ref of r.references) {
+        collectCitationIssues(
+          ref,
+          'Receptor Activity',
+          `${r.receptor} (${r.action})`,
+          issues
+        );
+      }
     }
   }
 
@@ -254,8 +373,12 @@ export function detectMissingReferences(monograph: DrugMonograph): MissingRefere
         fieldLabel: 'CYP450 Profile',
         statementPreview: `${c.enzyme} (${c.role})`,
         issue: 'no_reference',
-        detail: 'CYP450 interaction pathway requires a textbook reference.',
+        detail: 'CYP450 interaction pathway requires a permitted textbook or regulatory reference.',
       });
+    } else {
+      for (const ref of c.references) {
+        collectCitationIssues(ref, 'CYP450 Profile', `${c.enzyme} (${c.role})`, issues);
+      }
     }
   }
 
@@ -268,8 +391,12 @@ export function detectMissingReferences(monograph: DrugMonograph): MissingRefere
         fieldLabel: 'Monograph References',
         statementPreview: monograph.genericName,
         issue: 'no_reference',
-        detail: 'Attach at least one monograph-level textbook reference summary.',
+        detail: 'Attach at least one monograph-level permitted textbook or regulatory reference summary.',
       });
+    }
+  } else {
+    for (const ref of monograph.references ?? []) {
+      collectCitationIssues(ref, 'Monograph References', monograph.genericName, issues);
     }
   }
 
@@ -284,29 +411,16 @@ export function detectEntryMissingReferences(entry: ClinicalEntry): MissingRefer
         fieldLabel: entry.moduleType,
         statementPreview: stmt.text.slice(0, 90),
         issue: 'no_reference',
-        detail: 'Statement has no textbook citation.',
+        detail: 'Statement has no attached textbook or regulatory citation.',
       });
     } else {
       for (const ref of stmt.references) {
-        const refIssues = auditCitationCompleteness(ref);
-        if (refIssues.includes('unapproved_textbook')) {
-          issues.push({
-            fieldLabel: entry.moduleType,
-            statementPreview: stmt.text.slice(0, 90),
-            issue: 'unapproved_textbook',
-            detail: `Unpermitted textbook: ${ref.textbookTitle}`,
-          });
-        }
-        if (refIssues.includes('incomplete_citation')) {
-          issues.push({
-            fieldLabel: entry.moduleType,
-            statementPreview: stmt.text.slice(0, 90),
-            issue: 'incomplete_citation',
-            detail: `Incomplete citation metadata for ${ref.textbookTitle}`,
-          });
-        }
+        collectCitationIssues(ref, entry.moduleType, stmt.text.slice(0, 90), issues);
       }
     }
+  }
+  for (const ref of entry.references ?? []) {
+    collectCitationIssues(ref, entry.moduleType, entry.title.slice(0, 90), issues);
   }
   return issues;
 }
@@ -423,7 +537,18 @@ export function canPublishMonograph(monograph: DrugMonograph): {
   );
   if (criticalMissing.length > 0) {
     reasons.push(
-      `${criticalMissing.length} clinical statement(s) lack a permitted textbook reference.`
+      `${criticalMissing.length} clinical statement(s) or item(s) lack a permitted textbook or regulatory reference.`
+    );
+  }
+
+  const incompleteRegulatory = missing.filter(
+    (m) =>
+      m.issue === 'incomplete_citation' &&
+      m.sourceType === 'regulatory_product_information'
+  );
+  if (incompleteRegulatory.length > 0) {
+    reasons.push(
+      `${incompleteRegulatory.length} regulatory citation(s) are missing source title, publisher, revision date, section number, or official source URL.`
     );
   }
 
