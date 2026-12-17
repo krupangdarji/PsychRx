@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -75,11 +76,26 @@ function hydrateDoc<T extends { createdAt?: string; updatedAt?: string }>(raw: R
   } as T;
 }
 
+export function isOfflineOrUnavailableError(error: unknown): boolean {
+  if (!error) return false;
+  const code = (error as { code?: string })?.code;
+  if (code === 'unavailable') return true;
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    message.includes('the client is offline') ||
+    message.includes('could not reach cloud firestore') ||
+    message.includes('failed to get document because the client is offline')
+  );
+}
+
 export async function listPublishedDrugs(): Promise<DrugMonograph[]> {
   const path = 'drugs';
   try {
     const q = query(collection(db, path), where('status', '==', 'published'), limit(500));
-    const snap = await getDocs(q);
+    let snap = await getDocs(q);
+    if (snap.empty && snap.metadata.fromCache) {
+      snap = await getDocsFromServer(q);
+    }
     return snap.docs
       .map((d) => hydrateDoc<DrugMonograph>(d.data()))
       .sort((a, b) => a.genericName.localeCompare(b.genericName));
@@ -91,7 +107,7 @@ export async function listPublishedDrugs(): Promise<DrugMonograph[]> {
 export async function listAllDrugsAdmin(): Promise<DrugMonograph[]> {
   const path = 'drugs';
   try {
-    const q = query(collection(db, path), limit(500));
+    const q = query(collection(db, path), limit(1000));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => hydrateDoc<DrugMonograph>(d.data()))
@@ -104,7 +120,7 @@ export async function listAllDrugsAdmin(): Promise<DrugMonograph[]> {
 export async function listPublishedEntries(): Promise<ClinicalEntry[]> {
   const path = 'clinical_entries';
   try {
-    const q = query(collection(db, path), where('status', '==', 'published'), limit(500));
+    const q = query(collection(db, path), where('status', '==', 'published'), limit(1000));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => hydrateDoc<ClinicalEntry>(d.data()))
@@ -117,7 +133,7 @@ export async function listPublishedEntries(): Promise<ClinicalEntry[]> {
 export async function listAllEntriesAdmin(): Promise<ClinicalEntry[]> {
   const path = 'clinical_entries';
   try {
-    const q = query(collection(db, path), limit(500));
+    const q = query(collection(db, path), limit(1000));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => hydrateDoc<ClinicalEntry>(d.data()))
@@ -435,7 +451,7 @@ export async function saveTextbookRecord(
 export async function listRevisionsAdmin(): Promise<ClinicalRevision[]> {
   const path = 'revisions';
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => hydrateDoc<ClinicalRevision>(d.data()));
   } catch (error) {
@@ -469,6 +485,9 @@ export async function getUserPreferences(uid: string): Promise<UserPreferences |
     if (!snap.exists()) return null;
     return hydrateDoc<UserPreferences>(snap.data());
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -500,6 +519,9 @@ export async function saveUserPreferences(
       })
     );
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      return;
+    }
     handleFirestoreError(error, currentOp, path);
   }
 }

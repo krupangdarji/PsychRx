@@ -5,6 +5,8 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -13,10 +15,22 @@ const app = initializeApp(firebaseConfig);
 
 function initDb(): Firestore {
   try {
+    if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    }
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -86,11 +100,31 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof window === 'undefined') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = (error as { code?: string })?.code;
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    const isOfflineErr =
+      code === 'unavailable' ||
+      msg.includes('the client is offline') ||
+      msg.includes('could not reach cloud firestore');
+
+    if (isOfflineErr && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (retryError) {
+        const retryCode = (retryError as { code?: string })?.code;
+        const retryMsg = retryError instanceof Error ? retryError.message.toLowerCase() : '';
+        if (
+          retryCode === 'unavailable' ||
+          retryMsg.includes('the client is offline')
+        ) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }

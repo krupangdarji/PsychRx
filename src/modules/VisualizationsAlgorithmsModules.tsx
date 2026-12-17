@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, Clock, ExternalLink, Info, Search } from 'lucide-react';
+import { Bookmark, Clock, ExternalLink, Info, Lock, Search } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -17,16 +17,27 @@ import {
   ClinicalStatementsList,
   MissingDataRiskNotice,
   RelatedDrugsBar,
+  VerificationBadge,
 } from '@/src/components/clinical/ClinicalShared';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
+import { resolveDrugClassification } from '@/src/data/classificationRegistry';
 import {
   formatReferenceSourceType,
   isRegulatorySourceType,
+  NO_REFERENCED_DATA_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
   VERIFIED_DATA_UNAVAILABLE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
+import { normalizeReceptorTarget } from '@/src/data/receptorRegistry';
+import {
+  evaluateVerificationSummary,
+  extractSwitchingProtocols,
+  extractTreatmentAlgorithms,
+  PRIORITY_ALGORITHM_DISORDERS,
+  SWITCHING_METHOD_LABELS,
+} from '@/src/lib/clinicalKnowledgeEngine';
 import { extractAllPublishedCitations } from '@/src/lib/moduleCoverage';
 import { isValidOfficialSourceUrl } from '@/src/lib/validation';
 
@@ -39,9 +50,12 @@ export const VisualizationsModule: React.FC = () => {
   const classDistribution = useMemo(() => {
     const counts = new Map<string, number>();
     for (const d of publishedDrugs) {
-      counts.set(d.drugClass, (counts.get(d.drugClass) || 0) + 1);
+      const primary = resolveDrugClassification(d).primaryClass;
+      counts.set(primary, (counts.get(primary) || 0) + 1);
     }
-    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
   }, [publishedDrugs]);
 
   const halfLifeData = useMemo(() => {
@@ -54,26 +68,37 @@ export const VisualizationsModule: React.FC = () => {
   }, [publishedDrugs]);
 
   const receptorCounts = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, Set<string>>();
     for (const d of publishedDrugs) {
       for (const r of d.receptorActivity || []) {
-        map.set(r.receptor, (map.get(r.receptor) || 0) + 1);
+        const canonical = r.canonicalTarget || normalizeReceptorTarget(r.receptor).canonicalName;
+        if (!canonical) continue;
+        const drugSet = map.get(canonical) || new Set<string>();
+        drugSet.add(d.id);
+        map.set(canonical, drugSet);
       }
     }
     return Array.from(map.entries())
-      .map(([receptor, monographs]) => ({ receptor, monographs }))
+      .map(([receptor, drugSet]) => ({ receptor, monographs: drugSet.size }))
       .sort((a, b) => b.monographs - a.monographs)
       .slice(0, 12);
   }, [publishedDrugs]);
 
-  // Verified CYP450 isoenzyme pathway counts (substrates / inhibitors / inducers)
   const cypInvolvement = useMemo(() => {
-    const map = new Map<string, { enzyme: string; substrates: number; inhibitors: number; inducers: number }>();
+    const map = new Map<
+      string,
+      { enzyme: string; substrates: number; inhibitors: number; inducers: number }
+    >();
     for (const d of publishedDrugs) {
       for (const c of d.cypProfile || []) {
         const key = c.enzyme.trim().toUpperCase();
         if (!key) continue;
-        const entry = map.get(key) || { enzyme: c.enzyme.trim(), substrates: 0, inhibitors: 0, inducers: 0 };
+        const entry = map.get(key) || {
+          enzyme: c.enzyme.trim(),
+          substrates: 0,
+          inhibitors: 0,
+          inducers: 0,
+        };
         if (c.role === 'substrate') entry.substrates += 1;
         else if (c.role === 'inhibitor') entry.inhibitors += 1;
         else if (c.role === 'inducer') entry.inducers += 1;
@@ -88,10 +113,9 @@ export const VisualizationsModule: React.FC = () => {
       .slice(0, 10);
   }, [publishedDrugs]);
 
-  // Verified structured safety & clinical domain coverage across published monographs
   const safetyCoverage = useMemo(() => {
     if (publishedDrugs.length === 0) return [];
-    const domains = [
+    return [
       {
         domain: 'Serious AE',
         count: publishedDrugs.filter((d) => (d.seriousAdverseEffects?.length || 0) > 0).length,
@@ -126,10 +150,10 @@ export const VisualizationsModule: React.FC = () => {
       },
       {
         domain: 'Deprescribing',
-        count: publishedDrugs.filter((d) => (d.deprescribingConsiderations?.length || 0) > 0).length,
+        count: publishedDrugs.filter((d) => (d.deprescribingConsiderations?.length || 0) > 0)
+          .length,
       },
     ];
-    return domains;
   }, [publishedDrugs]);
 
   return (
@@ -163,7 +187,6 @@ export const VisualizationsModule: React.FC = () => {
         />
       ) : (
         <div className="grid gap-6 lg:grid-cols-2">
-          {/* Chart 1: Drug Class Distribution */}
           <div className="rounded-lg border border-border bg-card p-5">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Published Monographs by Drug Class
@@ -191,7 +214,6 @@ export const VisualizationsModule: React.FC = () => {
             </div>
           </div>
 
-          {/* Chart 2: Verified Half-Life Comparison */}
           <div className="rounded-lg border border-border bg-card p-5">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Verified Elimination Half-Life Comparison (Hours)
@@ -226,7 +248,6 @@ export const VisualizationsModule: React.FC = () => {
             )}
           </div>
 
-          {/* Chart 3: Receptor Annotation Coverage */}
           <div className="rounded-lg border border-border bg-card p-5">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Receptor Annotation Coverage Across Published Monographs
@@ -261,7 +282,6 @@ export const VisualizationsModule: React.FC = () => {
             )}
           </div>
 
-          {/* Chart 4: CYP450 Isoenzyme Involvement */}
           <div className="rounded-lg border border-border bg-card p-5">
             <h2 className="font-display text-sm font-semibold text-foreground">
               CYP450 Isoenzyme Pathway Annotations
@@ -299,7 +319,6 @@ export const VisualizationsModule: React.FC = () => {
             )}
           </div>
 
-          {/* Chart 5: Structured Safety & Clinical Domain Coverage */}
           <div className="rounded-lg border border-border bg-card p-5 lg:col-span-2">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Verified Safety & Clinical Domain Population Across Published Monographs
@@ -346,16 +365,70 @@ export const VisualizationsModule: React.FC = () => {
 };
 
 /* ============================================================================
-   MODULE 14: DISORDER-SPECIFIC TREATMENT ALGORITHMS
+   MODULE 14: DISORDER-SPECIFIC TREATMENT ALGORITHMS (STRICTLY VERIFICATION-GATED)
 ============================================================================ */
 export const TreatmentAlgorithmsModule: React.FC<{ onSelectDrug?: (id: string) => void }> = ({
   onSelectDrug,
 }) => {
   const { publishedDrugs, publishedEntries } = useClinical();
-  const algorithms = useMemo(
-    () => publishedEntries.filter((e) => e.moduleType === 'algorithm'),
+  const [selectedDisorder, setSelectedDisorder] = useState<string>('ALL');
+  const [phaseFilter, setPhaseFilter] = useState<string>('');
+  const [populationFilter, setPopulationFilter] = useState<string>('');
+  const [queryText, setQueryText] = useState('');
+
+  const parsedAlgorithms = useMemo(
+    () => extractTreatmentAlgorithms(publishedEntries),
     [publishedEntries]
   );
+  const verifiedAlgorithms = useMemo(
+    () => parsedAlgorithms.filter((a) => a.isVerifiedAlgorithm && a.structured),
+    [parsedAlgorithms]
+  );
+
+  const q = queryText.trim().toLowerCase();
+  const filteredVerified = useMemo(() => {
+    return verifiedAlgorithms.filter((alg) => {
+      const s = alg.structured!;
+      if (
+        selectedDisorder !== 'ALL' &&
+        !s.diagnosis.toLowerCase().includes(selectedDisorder.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        phaseFilter.trim() &&
+        !s.illnessPhase.toLowerCase().includes(phaseFilter.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        populationFilter.trim() &&
+        !s.population.toLowerCase().includes(populationFilter.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        alg.entry.title.toLowerCase().includes(q) ||
+        s.diagnosis.toLowerCase().includes(q) ||
+        s.sourceGuideline.toLowerCase().includes(q) ||
+        s.treatmentSteps.some(
+          (st) => st.title.toLowerCase().includes(q) || st.recommendations.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [verifiedAlgorithms, selectedDisorder, phaseFilter, populationFilter, q]);
+
+  const missingDisorders = useMemo(() => {
+    return PRIORITY_ALGORITHM_DISORDERS.filter(
+      (disorder) =>
+        !verifiedAlgorithms.some((alg) =>
+          (alg.structured?.diagnosis || alg.entry.title)
+            .toLowerCase()
+            .includes(disorder.toLowerCase())
+        )
+    );
+  }, [verifiedAlgorithms]);
 
   return (
     <div className="space-y-6">
@@ -364,40 +437,218 @@ export const TreatmentAlgorithmsModule: React.FC<{ onSelectDrug?: (id: string) =
           Disorder-Specific Treatment Algorithms
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Step-wise clinical reference frameworks structured strictly from approved psychiatric
-          textbooks and practice guidelines.
+          Stepwise clinical algorithm framework across 13 psychiatric disorders, strictly gated on
+          guideline provenance, edition/year metadata, supporting citations, and completed clinical
+          reviewer sign-off.
         </p>
       </div>
 
-      {algorithms.length === 0 ? (
+      {/* Verification Gate Status */}
+      <div className="rounded-lg border border-amber-500/30 bg-amber-50/50 p-4 dark:bg-amber-950/20">
+        <div className="flex items-start gap-2.5 text-xs">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+          <div className="space-y-1">
+            <p className="font-semibold text-foreground">
+              Verification Gate: Guideline Provenance & Clinical Sign-Off Required
+            </p>
+            <p className="text-muted-foreground leading-relaxed">
+              Verified active algorithms: <strong className="text-foreground">{verifiedAlgorithms.length}</strong>{' '}
+              (Blocked pending metadata/citation sign-off:{' '}
+              <strong className="text-foreground">
+                {parsedAlgorithms.length - verifiedAlgorithms.length}
+              </strong>
+              ). Treatment hierarchies are never automatically inferred or synthesized from drug
+              monograph indication lists.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* 13 Priority Disorder Filter Bar */}
+      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+        <div className="grid gap-3 md:grid-cols-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={queryText}
+              onChange={(e) => setQueryText(e.target.value)}
+              placeholder="Search guideline, disorder, or treatment step..."
+              className="pl-9"
+            />
+          </div>
+          <Input
+            value={phaseFilter}
+            onChange={(e) => setPhaseFilter(e.target.value)}
+            placeholder="Filter illness phase (e.g., Acute, Maintenance)..."
+          />
+          <Input
+            value={populationFilter}
+            onChange={(e) => setPopulationFilter(e.target.value)}
+            placeholder="Filter population (e.g., Adult, Geriatric)..."
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSelectedDisorder('ALL')}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              selectedDisorder === 'ALL'
+                ? 'border-teal-600 bg-teal-50/60 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'
+                : 'border-border bg-background text-foreground hover:bg-muted'
+            }`}
+          >
+            All 13 Priority Disorders ({verifiedAlgorithms.length})
+          </button>
+          {PRIORITY_ALGORITHM_DISORDERS.map((disorder) => {
+            const count = verifiedAlgorithms.filter((alg) =>
+              (alg.structured?.diagnosis || '').toLowerCase().includes(disorder.toLowerCase())
+            ).length;
+            const active = selectedDisorder === disorder;
+            return (
+              <button
+                key={disorder}
+                type="button"
+                onClick={() => setSelectedDisorder(disorder)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'border-teal-600 bg-teal-50/60 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'
+                    : 'border-border bg-background text-foreground hover:bg-muted'
+                }`}
+              >
+                {disorder} <span className="font-mono opacity-75">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {filteredVerified.length === 0 ? (
         <ClinicalEmptyState
-          title="No Verified Treatment Algorithms Published"
-          description="Import verified disorder-specific treatment algorithms (moduleType: 'algorithm') with step-level textbook references via the Admin Content Review Studio."
+          title={
+            selectedDisorder === 'ALL'
+              ? 'Verified Treatment Algorithm Datasets Unavailable'
+              : `${selectedDisorder} Algorithm Awaiting Verified Dataset`
+          }
+          description="Stepwise treatment algorithms require imported ClinicalEntry records (moduleType: 'algorithm') containing structured diagnosis, illnessPhase, population, sourceGuideline, guidelineEditionAndYear, treatmentSteps, prerequisites, exceptions, contraindications, monitoring, verified citations, and clinical reviewer approval."
+          secondaryNote={`Disorders currently without verified guideline-cited algorithm datasets (${missingDisorders.length}/13): ${missingDisorders.join(', ')}.`}
         />
       ) : (
         <div className="space-y-4">
-          {algorithms.map((alg) => (
-            <div key={alg.id} className="rounded-lg border border-border bg-card p-5 space-y-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="font-display text-base font-semibold text-foreground">{alg.title}</h2>
-                <span className="text-xs text-muted-foreground">
-                  {alg.category || 'Disorder Algorithm'} · Reviewed{' '}
-                  {alg.lastReviewedDate || PENDING_REFERENCE_MESSAGE}
-                </span>
+          {filteredVerified.map((alg) => {
+            const s = alg.structured!;
+            const refs = [
+              ...(alg.entry.references || []),
+              ...alg.entry.statements.flatMap((st) => st.references || []),
+            ];
+            const ver = evaluateVerificationSummary(refs, alg.entry);
+            return (
+              <div
+                key={alg.entry.id}
+                className="rounded-lg border border-border bg-card p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-foreground">
+                      {alg.entry.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      <strong>Diagnosis:</strong> {s.diagnosis} · <strong>Phase:</strong>{' '}
+                      {s.illnessPhase} · <strong>Population:</strong> {s.population}
+                    </p>
+                    <p className="mt-0.5 text-xs text-teal-700 dark:text-teal-400">
+                      <strong>Source Guideline:</strong> {s.sourceGuideline} ({s.guidelineEditionAndYear})
+                    </p>
+                  </div>
+                  <VerificationBadge
+                    state={ver.state}
+                    label={ver.label}
+                    authorityLabel={ver.authorityLabel}
+                  />
+                </div>
+
+                {/* Stepwise Treatment Recommendations */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    Stepwise Guideline Sequence
+                  </h3>
+                  <div className="space-y-2">
+                    {s.treatmentSteps.map((step) => (
+                      <div
+                        key={step.stepNumber}
+                        className="rounded-md border border-border bg-muted/25 p-3 text-xs"
+                      >
+                        <p className="font-semibold text-foreground">
+                          Step {step.stepNumber}: {step.title}
+                        </p>
+                        <p className="mt-1 text-muted-foreground leading-relaxed">
+                          {step.recommendations}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Prerequisites, Exceptions, Contraindications, Monitoring */}
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4 text-xs border-t border-border pt-3">
+                  <div>
+                    <p className="font-semibold text-foreground">Prerequisites</p>
+                    <p className="mt-1 text-muted-foreground">
+                      {s.prerequisites || NO_REFERENCED_DATA_MESSAGE}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-foreground">Exceptions</p>
+                    <p className="mt-1 text-muted-foreground">
+                      {s.exceptions || NO_REFERENCED_DATA_MESSAGE}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-foreground">Contraindications</p>
+                    <p className="mt-1 text-muted-foreground">
+                      {s.contraindications || NO_REFERENCED_DATA_MESSAGE}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-foreground">Monitoring</p>
+                    <p className="mt-1 text-muted-foreground">
+                      {s.monitoring || NO_REFERENCED_DATA_MESSAGE}
+                    </p>
+                  </div>
+                </div>
+
+                {alg.entry.statements.length > 0 && (
+                  <ClinicalStatementsList statements={alg.entry.statements} />
+                )}
+
+                {refs.length > 0 && (
+                  <div className="border-t border-border pt-3 space-y-1">
+                    <p className="text-xs font-semibold text-foreground">Supporting Citations</p>
+                    {refs.map((r) => (
+                      <CitationRow key={r.id} citation={r} />
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground border-t border-border pt-2">
+                  <span>
+                    Clinical Reviewer: {alg.entry.reviewerName} · Reviewed{' '}
+                    {alg.entry.lastReviewedDate || PENDING_REFERENCE_MESSAGE}
+                  </span>
+                </div>
+
+                <RelatedDrugsBar
+                  slugs={alg.entry.relatedDrugSlugs}
+                  publishedDrugs={publishedDrugs}
+                  onSelectDrug={onSelectDrug}
+                />
               </div>
-              {alg.summary && <p className="text-sm text-muted-foreground">{alg.summary}</p>}
-              <ClinicalStatementsList statements={alg.statements} />
-              <RelatedDrugsBar
-                slugs={alg.relatedDrugSlugs}
-                publishedDrugs={publishedDrugs}
-                onSelectDrug={onSelectDrug}
-              />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      <MissingDataRiskNotice detail="Treatment algorithms are never automatically generated from drug monograph indications." />
+      <MissingDataRiskNotice detail="Treatment algorithms are never automatically generated from drug monograph indications or ranking heuristics." />
       <ClinicalDisclaimerBanner compact />
     </div>
   );
@@ -411,10 +662,15 @@ export const DeprescribingModule: React.FC<{ onSelectDrug: (id: string) => void 
 }) => {
   const { publishedDrugs, publishedEntries } = useClinical();
   const [queryText, setQueryText] = useState('');
+  const [methodFilter, setMethodFilter] = useState<string>('ALL');
 
-  const entries = useMemo(
-    () => publishedEntries.filter((e) => e.moduleType === 'deprescribing'),
+  const parsedProtocols = useMemo(
+    () => extractSwitchingProtocols(publishedEntries, 'deprescribing'),
     [publishedEntries]
+  );
+  const verifiedProtocols = useMemo(
+    () => parsedProtocols.filter((p) => p.isVerifiedProtocol),
+    [parsedProtocols]
   );
   const drugsWithDeprescribing = useMemo(
     () => publishedDrugs.filter((d) => (d.deprescribingConsiderations?.length || 0) > 0),
@@ -425,29 +681,38 @@ export const DeprescribingModule: React.FC<{ onSelectDrug: (id: string) => void 
 
   const filteredEntries = useMemo(
     () =>
-      !q
-        ? entries
-        : entries.filter(
-            (e) =>
-              e.title.toLowerCase().includes(q) ||
-              e.summary.toLowerCase().includes(q) ||
-              e.relatedDrugSlugs.some((s) => s.toLowerCase().includes(q)) ||
-              e.statements.some((s) => s.text.toLowerCase().includes(q))
-          ),
-    [entries, q]
+      verifiedProtocols.filter((p) => {
+        if (
+          methodFilter !== 'ALL' &&
+          p.structured?.switchingMethod !== methodFilter
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        const e = p.entry;
+        return (
+          e.title.toLowerCase().includes(q) ||
+          e.summary.toLowerCase().includes(q) ||
+          e.relatedDrugSlugs.some((s) => s.toLowerCase().includes(q)) ||
+          e.statements.some((s) => s.text.toLowerCase().includes(q))
+        );
+      }),
+    [verifiedProtocols, methodFilter, q]
   );
 
   const filteredDrugs = useMemo(
     () =>
-      !q
-        ? drugsWithDeprescribing
-        : drugsWithDeprescribing.filter(
-            (d) =>
-              d.genericName.toLowerCase().includes(q) ||
-              d.drugClass.toLowerCase().includes(q) ||
-              d.deprescribingConsiderations.some((s) => s.text.toLowerCase().includes(q))
-          ),
-    [drugsWithDeprescribing, q]
+      methodFilter !== 'ALL'
+        ? []
+        : !q
+          ? drugsWithDeprescribing
+          : drugsWithDeprescribing.filter(
+              (d) =>
+                d.genericName.toLowerCase().includes(q) ||
+                d.drugClass.toLowerCase().includes(q) ||
+                d.deprescribingConsiderations.some((s) => s.text.toLowerCase().includes(q))
+            ),
+    [drugsWithDeprescribing, methodFilter, q]
   );
 
   return (
@@ -458,12 +723,12 @@ export const DeprescribingModule: React.FC<{ onSelectDrug: (id: string) => void 
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Textbook-referenced tapering principles, discontinuation symptom recognition, and
-          hyperbolic tapering references dynamically combined from independent deprescribing
-          protocols and published monographs.
+          hyperbolic tapering references dynamically combined from verified deprescribing protocols
+          and published monographs.
         </p>
       </div>
 
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 max-w-md">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -473,14 +738,28 @@ export const DeprescribingModule: React.FC<{ onSelectDrug: (id: string) => void 
             className="pl-9"
           />
         </div>
-        <p className="text-xs text-muted-foreground tabular-nums">
-          {filteredEntries.length} independent{' '}
-          {filteredEntries.length === 1 ? 'protocol' : 'protocols'} · {filteredDrugs.length}{' '}
-          monograph {filteredDrugs.length === 1 ? 'profile' : 'profiles'}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter withdrawal protocol method"
+            value={methodFilter}
+            onChange={(e) => setMethodFilter(e.target.value)}
+            className="h-9 rounded-md border border-input bg-card px-2.5 text-xs text-foreground"
+          >
+            <option value="ALL">All Monograph & Protocol Views</option>
+            <option value="discontinuation_taper">
+              {SWITCHING_METHOD_LABELS.discontinuation_taper}
+            </option>
+            <option value="withdrawal_monitoring">
+              {SWITCHING_METHOD_LABELS.withdrawal_monitoring}
+            </option>
+          </select>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {filteredEntries.length} verified protocols · {filteredDrugs.length} monograph profiles
+          </p>
+        </div>
       </div>
 
-      {entries.length === 0 && drugsWithDeprescribing.length === 0 ? (
+      {parsedProtocols.length === 0 && drugsWithDeprescribing.length === 0 ? (
         <ClinicalEmptyState
           title="Deprescribing Reference Empty"
           description="Import verified deprescribing entries (moduleType: 'deprescribing') or drug monographs with deprescribingConsiderations cited from approved textbooks such as The Maudsley Deprescribing Guidelines."
@@ -490,45 +769,97 @@ export const DeprescribingModule: React.FC<{ onSelectDrug: (id: string) => void 
           {filteredEntries.length > 0 && (
             <section className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-foreground">
-                Independent Deprescribing & Tapering Protocols
+                Verified Independent Deprescribing & Tapering Protocols
               </h2>
-              {filteredEntries.map((entry) => (
-                <div key={entry.id} className="rounded-lg border border-border bg-card p-5 space-y-3">
-                  <h3 className="font-display text-base font-semibold text-foreground">
-                    {entry.title}
-                  </h3>
-                  {entry.summary && <p className="text-sm text-muted-foreground">{entry.summary}</p>}
-                  <ClinicalStatementsList statements={entry.statements} />
-                  <RelatedDrugsBar
-                    slugs={entry.relatedDrugSlugs}
-                    publishedDrugs={publishedDrugs}
-                    onSelectDrug={onSelectDrug}
-                  />
-                </div>
-              ))}
+              {filteredEntries.map((item) => {
+                const refs = [
+                  ...(item.entry.references || []),
+                  ...(item.entry.statements || []).flatMap((s) => s.references || []),
+                ];
+                const ver = evaluateVerificationSummary(refs, item.entry);
+                return (
+                  <div
+                    key={item.entry.id}
+                    className="rounded-lg border border-border bg-card p-5 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <h3 className="font-display text-base font-semibold text-foreground">
+                        {item.entry.title}
+                      </h3>
+                      <VerificationBadge
+                        state={ver.state}
+                        label={ver.label}
+                        authorityLabel={ver.authorityLabel}
+                      />
+                    </div>
+                    {item.structured && (
+                      <div className="grid gap-3 sm:grid-cols-3 text-xs rounded-md border border-border bg-muted/20 p-3">
+                        <div>
+                          <span className="font-semibold">Medication:</span>{' '}
+                          {item.structured.startingMedication}
+                        </div>
+                        <div>
+                          <span className="font-semibold">Method:</span>{' '}
+                          {SWITCHING_METHOD_LABELS[item.structured.switchingMethod] ||
+                            item.structured.switchingMethod}
+                        </div>
+                        <div>
+                          <span className="font-semibold">Population:</span>{' '}
+                          {item.structured.population}
+                        </div>
+                      </div>
+                    )}
+                    {item.entry.summary && (
+                      <p className="text-sm text-muted-foreground">{item.entry.summary}</p>
+                    )}
+                    <ClinicalStatementsList statements={item.entry.statements} />
+                    <RelatedDrugsBar
+                      slugs={item.entry.relatedDrugSlugs}
+                      publishedDrugs={publishedDrugs}
+                      onSelectDrug={onSelectDrug}
+                    />
+                  </div>
+                );
+              })}
             </section>
           )}
 
           {filteredDrugs.length > 0 && (
             <section className="space-y-3">
               <h2 className="font-display text-sm font-semibold text-foreground">
-                Medication-Specific Deprescribing Considerations (From Published Monographs)
+                Medication-Specific Deprescribing Considerations ({filteredDrugs.length} Monographs)
               </h2>
-              {filteredDrugs.map((drug) => (
-                <div key={drug.id} className="rounded-lg border border-border bg-card p-5 space-y-3">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onSelectDrug(drug.id)}
-                      className="font-display text-base font-semibold text-foreground hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer"
-                    >
-                      {drug.genericName} — Deprescribing Considerations
-                    </button>
-                    <span className="text-xs text-muted-foreground">{drug.drugClass}</span>
+              {filteredDrugs.map((drug) => {
+                const refs = (drug.deprescribingConsiderations || []).flatMap(
+                  (s) => s.references || []
+                );
+                const ver = evaluateVerificationSummary(refs, drug);
+                return (
+                  <div
+                    key={drug.id}
+                    className="rounded-lg border border-border bg-card p-5 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectDrug(drug.id)}
+                          className="font-display text-base font-semibold text-foreground hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer"
+                        >
+                          {drug.genericName} — Deprescribing Considerations
+                        </button>
+                        <span className="ml-2 text-xs text-muted-foreground">{drug.drugClass}</span>
+                      </div>
+                      <VerificationBadge
+                        state={ver.state}
+                        label={ver.label}
+                        authorityLabel={ver.authorityLabel}
+                      />
+                    </div>
+                    <ClinicalStatementsList statements={drug.deprescribingConsiderations} />
                   </div>
-                  <ClinicalStatementsList statements={drug.deprescribingConsiderations} />
-                </div>
-              ))}
+                );
+              })}
             </section>
           )}
 
@@ -595,7 +926,6 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
         </p>
       </div>
 
-      {/* Permitted Textbooks & Regulatory Sources Table with Live Indexed Citation Counts */}
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-border bg-muted/50 text-muted-foreground">
@@ -686,7 +1016,6 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
         </table>
       </div>
 
-      {/* Linked Citations Index (Monograph-level + Statement-level + Receptor/CYP + Entries) */}
       <section className="space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>

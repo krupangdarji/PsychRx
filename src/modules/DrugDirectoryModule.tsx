@@ -9,6 +9,11 @@ import { DrugMonographView } from '@/src/components/clinical/DrugMonographView';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
+import {
+  matchesDrugClassQuery,
+  PRIMARY_CLASS_ORDER,
+  resolveDrugClassification,
+} from '@/src/data/classificationRegistry';
 import { NO_REFERENCED_DATA_MESSAGE } from '@/src/data/permittedTextbooks';
 import type { NavRoute } from '@/src/types/navigation';
 
@@ -35,19 +40,28 @@ export const DrugDirectoryModule: React.FC<DrugDirectoryModuleProps> = ({
   );
 
   const drugClasses = useMemo(() => {
-    const classes = Array.from(new Set(publishedDrugs.map((d) => d.drugClass).filter(Boolean)));
-    return classes.sort((a, b) => a.localeCompare(b));
+    const classes = Array.from(
+      new Set(publishedDrugs.map((d) => resolveDrugClassification(d).primaryClass).filter(Boolean))
+    );
+    return classes.sort((a, b) => {
+      const ia = PRIMARY_CLASS_ORDER.indexOf(a);
+      const ib = PRIMARY_CLASS_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
   }, [publishedDrugs]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return publishedDrugs.filter((d) => {
-      if (selectedClass !== 'all' && d.drugClass !== selectedClass) return false;
+      const cls = resolveDrugClassification(d);
+      if (selectedClass !== 'all' && cls.primaryClass !== selectedClass) return false;
       if (!q) return true;
       return (
         d.genericName.toLowerCase().includes(q) ||
-        d.drugClass.toLowerCase().includes(q) ||
-        (d.subClass || '').toLowerCase().includes(q) ||
+        matchesDrugClassQuery(d, q) ||
         d.formulations.some((f) => f.toLowerCase().includes(q))
       );
     });

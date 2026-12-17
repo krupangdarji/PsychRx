@@ -170,7 +170,11 @@ export const CompletenessAuditPanel: React.FC<CompletenessAuditPanelProps> = ({
                   {field.acknowledgement
                     ? field.acknowledgement.reason === 'unsupported_in_sources'
                       ? 'Ack: Unsupported'
-                      : 'Ack: N/A'
+                      : field.acknowledgement.reason === 'individualized_concentration_guided'
+                        ? 'Ack: Concentration-guided'
+                        : field.acknowledgement.reason === 'non_cyp_metabolism'
+                          ? 'Ack: Non-CYP'
+                          : 'Ack: N/A'
                     : field.safetyCategory
                       ? SAFETY_CRITICAL_CATEGORY_LABELS[field.safetyCategory]
                       : 'Safety'}
@@ -226,7 +230,11 @@ export const CompletenessAuditPanel: React.FC<CompletenessAuditPanelProps> = ({
                       <p className="font-medium text-teal-800 dark:text-teal-300">
                         {ack.reason === 'unsupported_in_sources'
                           ? 'Acknowledged: Unsupported in approved sources'
-                          : 'Acknowledged: Not applicable'}
+                          : ack.reason === 'individualized_concentration_guided'
+                            ? 'Acknowledged: Concentration-guided / individualized dosing'
+                            : ack.reason === 'non_cyp_metabolism'
+                              ? 'Acknowledged: Non-CYP-mediated metabolism'
+                              : 'Acknowledged: Not applicable'}
                       </p>
                       {ack.note && <p className="italic">{ack.note}</p>}
                       <p className="font-mono text-[10px]">
@@ -254,6 +262,12 @@ export const CompletenessAuditPanel: React.FC<CompletenessAuditPanelProps> = ({
                         >
                           <option value="unsupported_in_sources">
                             Unsupported in available sources
+                          </option>
+                          <option value="individualized_concentration_guided">
+                            Concentration-guided / individualized dosing (e.g., Lithium)
+                          </option>
+                          <option value="non_cyp_metabolism">
+                            Non-CYP-mediated metabolism
                           </option>
                           <option value="not_applicable">
                             Not applicable to medication

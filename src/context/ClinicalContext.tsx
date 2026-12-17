@@ -149,7 +149,8 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setLoading(true);
     setSyncStatus('syncing');
     setDataError(null);
-    try {
+
+    const runSync = async () => {
       const [pubDrugs, pubEntries, pubBooks] = await Promise.all([
         listPublishedDrugs(),
         listPublishedEntries().catch(() => []),
@@ -175,6 +176,32 @@ export const ClinicalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAllDrugsAdmin([]);
         setAllEntriesAdmin([]);
         setRevisions([]);
+      }
+
+      if (user) {
+        const prefs = await getUserPreferences(user.uid).catch(() => null);
+        if (prefs) {
+          setFavourites(prefs.favourites || []);
+          setRecentlyViewed(prefs.recentlyViewed || []);
+        }
+      }
+    };
+
+    try {
+      try {
+        await runSync();
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        const isTransient =
+          firstMsg.includes('offline') ||
+          firstMsg.includes('unavailable') ||
+          firstMsg.includes('could not reach');
+        if (isTransient && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          await runSync();
+        } else {
+          throw firstErr;
+        }
       }
       setLastSyncedAt(new Date().toISOString());
       setSyncStatus('synced');

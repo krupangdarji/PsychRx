@@ -27,9 +27,21 @@ export const referenceSourceTypeSchema = z.preprocess((val) => {
   return val;
 }, z.enum(['textbook', 'regulatory_product_information']));
 
+export const receptorTargetTypeSchema = z.enum([
+  'receptor',
+  'transporter',
+  'enzyme',
+  'ion_channel',
+]);
+
 export const unsupportedSectionAcknowledgementSchema = z.object({
   fieldKey: z.string().min(1).max(80),
-  reason: z.enum(['unsupported_in_sources', 'not_applicable']),
+  reason: z.enum([
+    'unsupported_in_sources',
+    'not_applicable',
+    'individualized_concentration_guided',
+    'non_cyp_metabolism',
+  ]),
   note: z.string().max(600).optional(),
   acknowledgedBy: z.string().min(1).max(160),
   acknowledgedAt: z.string().min(1).max(40),
@@ -51,6 +63,7 @@ export const textbookCitationSchema = z.object({
   officialSourceUrl: z.string().max(500).optional(),
   verificationStatus: contentStatusSchema.default('draft'),
   reviewDate: z.string().max(40).default(''),
+  verifiedBy: z.string().max(160).optional(),
   notes: z.string().max(1000).optional(),
 });
 
@@ -59,6 +72,9 @@ export const clinicalStatementSchema = z.object({
   label: z.string().max(160).optional(),
   text: z.string().min(1, 'Clinical statement text cannot be empty').max(4000),
   severity: severitySchema.optional(),
+  severityReviewedBy: z.string().max(160).optional(),
+  severityReviewedAt: z.string().max(40).optional(),
+  severityReviewNote: z.string().max(600).optional(),
   divergenceGroup: z.string().max(120).optional(),
   references: z.array(textbookCitationSchema).max(20).default([]),
 });
@@ -66,6 +82,8 @@ export const clinicalStatementSchema = z.object({
 export const receptorActivitySchema = z.object({
   id: z.string().min(1).max(128),
   receptor: z.string().min(1).max(80),
+  canonicalTarget: z.string().max(80).optional(),
+  targetType: receptorTargetTypeSchema.optional(),
   action: z
     .enum([
       'agonist',
@@ -81,6 +99,8 @@ export const receptorActivitySchema = z.object({
   kiNm: z.number().nonnegative().nullable().optional(),
   clinicalCorrelate: z.string().max(600).optional(),
   occupancyDisclaimer: z.string().max(400).optional(),
+  reviewedBy: z.string().max(160).optional(),
+  reviewedAt: z.string().max(40).optional(),
   references: z.array(textbookCitationSchema).max(20).default([]),
 });
 
@@ -92,6 +112,9 @@ export const cypEnzymeSchema = z.object({
     .enum(['major', 'minor', 'strong', 'moderate', 'weak', 'unspecified'])
     .default('unspecified'),
   clinicalNote: z.string().max(600).optional(),
+  reviewedBy: z.string().max(160).optional(),
+  reviewedAt: z.string().max(40).optional(),
+  reviewNote: z.string().max(600).optional(),
   references: z.array(textbookCitationSchema).max(20).default([]),
 });
 
@@ -521,9 +544,49 @@ export function detectEntryDuplicates(
   return matches;
 }
 
-export function canPublishMonograph(monograph: DrugMonograph): {
+export const SAFETY_CRITICAL_MONOGRAPH_FIELDS: ReadonlyArray<{
+  key: keyof DrugMonograph;
+  label: string;
+}> = [
+  { key: 'indicationSpecificDosage', label: 'Indication-Specific Dosage' },
+  { key: 'startingDose', label: 'Starting Dose' },
+  { key: 'therapeuticDose', label: 'Therapeutic Dose' },
+  { key: 'maximumDose', label: 'Maximum Dose' },
+  { key: 'titration', label: 'Titration' },
+  { key: 'seriousAdverseEffects', label: 'Serious Adverse Effects' },
+  { key: 'contraindications', label: 'Contraindications' },
+  { key: 'drugInteractions', label: 'Drug Interactions' },
+  { key: 'baselineMonitoring', label: 'Baseline Monitoring' },
+  { key: 'followUpMonitoring', label: 'Follow-Up Monitoring' },
+];
+
+export function isConcentrationGuidedDosingAgent(monograph: Pick<DrugMonograph, 'genericName' | 'slug' | 'therapeuticDose' | 'metabolism' | 'indicationSpecificDosage'>): boolean {
+  const hay = [
+    monograph.genericName,
+    monograph.slug,
+    ...(monograph.therapeuticDose || []).map((s) => s.text),
+    ...(monograph.indicationSpecificDosage || []).map((s) => s.text),
+    ...(monograph.metabolism || []).map((s) => s.text),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return (
+    hay.includes('lithium') ||
+    hay.includes('serum concentration') ||
+    hay.includes('plasma concentration') ||
+    hay.includes('meq/l') ||
+    hay.includes('mmol/l') ||
+    hay.includes('therapeutic drug monitoring')
+  );
+}
+
+export function canPublishMonograph(
+  monograph: DrugMonograph,
+  options: { requireSafetyAcknowledgement?: boolean } = {}
+): {
   allowed: boolean;
   reasons: string[];
+  unacknowledgedSafetyFields: string[];
 } {
   const reasons: string[] = [];
   if (!monograph.genericName.trim()) reasons.push('Generic name is required.');
@@ -552,5 +615,166 @@ export function canPublishMonograph(monograph: DrugMonograph): {
     );
   }
 
+  const ackedKeys = new Set(
+    (monograph.unsupportedSectionAcknowledgements || [])
+      .filter((a) => a.fieldKey && a.acknowledgedBy?.trim() && a.acknowledgedAt?.trim())
+      .map((a) => a.fieldKey)
+  );
+  const unacknowledgedSafetyFields: string[] = [];
+  for (const field of SAFETY_CRITICAL_MONOGRAPH_FIELDS) {
+    const val = monograph[field.key];
+    const hasEntries =
+      Array.isArray(val) &&
+      val.some(
+        (item) =>
+          typeof item === 'object' &&
+          item !== null &&
+          'text' in item &&
+          typeof (item as { text?: string }).text === 'string' &&
+          (item as { text: string }).text.trim().length > 0
+      );
+    if (!hasEntries && !ackedKeys.has(String(field.key))) {
+      unacknowledgedSafetyFields.push(field.label);
+    }
+  }
+
+  if (options.requireSafetyAcknowledgement && unacknowledgedSafetyFields.length > 0) {
+    reasons.push(
+      `${unacknowledgedSafetyFields.length} unacknowledged missing safety-critical field(s): ${unacknowledgedSafetyFields.join(', ')}.`
+    );
+  }
+
+  return { allowed: reasons.length === 0, reasons, unacknowledgedSafetyFields };
+}
+
+/* ============================================================================
+   PHASE 3: CLINICAL ENTRY PROTOCOL METADATA & VERIFICATION GATES
+============================================================================ */
+
+export const doseEquivalenceMetadataSchema = z.object({
+  datasetCategory: z.enum([
+    'chlorpromazine_equivalents',
+    'olanzapine_equivalents',
+    'diazepam_equivalents',
+    'antidepressant_equivalence',
+    'oral_to_lai_conversion',
+  ]),
+  medicationAndFormulation: z.string().min(1).max(200),
+  referenceMedication: z.string().min(1).max(160),
+  equivalentDose: z.string().min(1).max(160),
+  equivalenceMethodology: z.string().min(1).max(240),
+  clinicalContext: z.string().max(400).optional().default(''),
+  evidenceLimitations: z.string().min(1).max(1000),
+});
+
+export const switchingProtocolMetadataSchema = z.object({
+  startingMedication: z.string().min(1).max(160),
+  targetMedication: z.string().max(160).optional().default('Discontinuation / Taper'),
+  indication: z.string().max(240).optional().default(''),
+  formulation: z.string().max(160).optional().default(''),
+  population: z.string().max(160).optional().default('General adult'),
+  switchingMethod: z.enum([
+    'direct_switch',
+    'cross_taper',
+    'taper_and_switch',
+    'washout_required',
+    'formulation_transition',
+    'discontinuation_taper',
+    'withdrawal_monitoring',
+  ]),
+  protocolSteps: z.array(z.string().min(1).max(600)).min(1).max(25),
+  washoutPeriod: z.string().max(240).optional().default(''),
+  contraindicationsAndExceptions: z.string().max(1000).optional().default(''),
+  monitoringRequirements: z.string().max(1000).optional().default(''),
+});
+
+export const treatmentAlgorithmMetadataSchema = z.object({
+  diagnosis: z.string().min(1).max(160),
+  illnessPhase: z.string().min(1).max(160),
+  population: z.string().min(1).max(160),
+  sourceGuideline: z.string().min(1).max(240),
+  guidelineEditionAndYear: z.string().min(1).max(120),
+  treatmentSteps: z
+    .array(
+      z.object({
+        stepNumber: z.number().int().positive(),
+        title: z.string().min(1).max(200),
+        recommendations: z.string().min(1).max(1200),
+      })
+    )
+    .min(1)
+    .max(20),
+  prerequisites: z.string().max(1000).optional().default(''),
+  exceptions: z.string().max(1000).optional().default(''),
+  contraindications: z.string().max(1000).optional().default(''),
+  monitoring: z.string().max(1000).optional().default(''),
+});
+
+export function canPublishClinicalEntry(entry: ClinicalEntry): {
+  allowed: boolean;
+  reasons: string[];
+} {
+  const reasons: string[] = [];
+  if (!entry.title?.trim()) reasons.push('Entry title is required.');
+  if (!entry.reviewerName?.trim()) reasons.push('Clinical reviewer name is required.');
+  if (!entry.lastReviewedDate?.trim()) reasons.push('Last reviewed date is required.');
+
+  const totalRefs =
+    (entry.references?.length || 0) +
+    (entry.statements || []).reduce((sum, s) => sum + (s.references?.length || 0), 0);
+  if (totalRefs === 0) {
+    reasons.push('At least one permitted textbook or regulatory citation is required.');
+  }
+
+  const refIssues = detectEntryMissingReferences(entry);
+  const criticalRefIssues = refIssues.filter(
+    (i) => i.issue === 'no_reference' || i.issue === 'unapproved_textbook'
+  );
+  if (criticalRefIssues.length > 0) {
+    reasons.push(
+      `${criticalRefIssues.length} statement(s) or citation(s) lack a valid permitted reference.`
+    );
+  }
+
+  if (entry.moduleType === 'dose_equivalence') {
+    const parsed = doseEquivalenceMetadataSchema.safeParse(entry.metadata);
+    if (!parsed.success) {
+      reasons.push(
+        `Dose equivalence entry requires structured methodology metadata (${parsed.error.issues[0]?.message || 'invalid metadata'}).`
+      );
+    }
+  } else if (entry.moduleType === 'switching' || entry.moduleType === 'deprescribing') {
+    if (entry.metadata) {
+      const parsed = switchingProtocolMetadataSchema.safeParse(entry.metadata);
+      if (!parsed.success) {
+        reasons.push(
+          `Switching/deprescribing metadata incomplete (${parsed.error.issues[0]?.message || 'invalid metadata'}).`
+        );
+      }
+    }
+  } else if (entry.moduleType === 'algorithm') {
+    const parsed = treatmentAlgorithmMetadataSchema.safeParse(entry.metadata);
+    if (!parsed.success) {
+      reasons.push(
+        `Treatment algorithm requires verified guideline, edition/year, population, and step metadata (${parsed.error.issues[0]?.message || 'invalid metadata'}).`
+      );
+    }
+  }
+
   return { allowed: reasons.length === 0, reasons };
 }
+
+export function isClinicalEntryClinicallyVerified(entry: ClinicalEntry): boolean {
+  const gate = canPublishClinicalEntry(entry);
+  if (!gate.allowed) return false;
+  if (entry.status !== 'verified' && entry.status !== 'published') return false;
+  const allRefs = [
+    ...(entry.references || []),
+    ...(entry.statements || []).flatMap((s) => s.references || []),
+  ];
+  return (
+    allRefs.length > 0 &&
+    allRefs.every((r) => r.verificationStatus === 'verified' || r.verificationStatus === 'published')
+  );
+}
+

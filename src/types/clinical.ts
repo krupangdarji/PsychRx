@@ -4,7 +4,13 @@ export type ClinicalSeverity = 'standard' | 'caution' | 'high_risk' | 'contraind
 
 export type ReferenceSourceType = 'textbook' | 'regulatory_product_information';
 
-export type UnsupportedSectionReason = 'unsupported_in_sources' | 'not_applicable';
+export type UnsupportedSectionReason =
+  | 'unsupported_in_sources'
+  | 'not_applicable'
+  | 'individualized_concentration_guided'
+  | 'non_cyp_metabolism';
+
+export type ReceptorTargetType = 'receptor' | 'transporter' | 'enzyme' | 'ion_channel';
 
 export interface UnsupportedSectionAcknowledgement {
   fieldKey: string;
@@ -30,6 +36,7 @@ export interface TextbookCitation {
   officialSourceUrl?: string;
   verificationStatus: ContentStatus;
   reviewDate: string;
+  verifiedBy?: string;
   notes?: string;
 }
 
@@ -38,6 +45,9 @@ export interface ClinicalStatement {
   label?: string;
   text: string;
   severity?: ClinicalSeverity;
+  severityReviewedBy?: string;
+  severityReviewedAt?: string;
+  severityReviewNote?: string;
   /** Optional group ID used when textbooks disagree so divergent recommendations render separately */
   divergenceGroup?: string;
   references: TextbookCitation[];
@@ -46,12 +56,16 @@ export interface ClinicalStatement {
 export interface ReceptorActivityItem {
   id: string;
   receptor: string;
+  canonicalTarget?: string;
+  targetType?: ReceptorTargetType;
   action: 'agonist' | 'partial_agonist' | 'antagonist' | 'inverse_agonist' | 'inhibitor' | 'modulator' | 'unspecified';
   affinitySummary: string;
   /** Strictly optional verified Ki value in nM; null when not verified from textbook */
   kiNm?: number | null;
   clinicalCorrelate?: string;
   occupancyDisclaimer?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   references: TextbookCitation[];
 }
 
@@ -61,6 +75,9 @@ export interface CypEnzymeItem {
   role: 'substrate' | 'inhibitor' | 'inducer';
   strength: 'major' | 'minor' | 'strong' | 'moderate' | 'weak' | 'unspecified';
   clinicalNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
   references: TextbookCitation[];
 }
 

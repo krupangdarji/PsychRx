@@ -3,14 +3,18 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  Download,
   Edit3,
   Link2Off,
+  Lock,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { triggerTextDownload } from '@/src/components/clinical/ClinicalShared';
 import { Button } from '@/src/components/ui/button';
 import { SAFETY_CRITICAL_CATEGORY_LABELS } from '@/src/lib/completenessAudit';
+import { buildPhase3ModuleIntegrationReport } from '@/src/lib/clinicalKnowledgeEngine';
 import { formatContentStatus } from '@/src/lib/clinicalFormatters';
 import { computeModuleCoverageReport } from '@/src/lib/moduleCoverage';
 import type {
@@ -56,6 +60,17 @@ export const ModuleCoverageDashboard: React.FC<ModuleCoverageDashboardProps> = (
         syncStatus,
       }),
     [allDrugs, publishedDrugs, allEntries, publishedEntries, textbooks, lastSyncedAt, syncStatus]
+  );
+
+  const phase3Report = useMemo(
+    () =>
+      buildPhase3ModuleIntegrationReport({
+        allDrugs,
+        publishedDrugs,
+        allEntries,
+        publishedEntries,
+      }),
+    [allDrugs, publishedDrugs, allEntries, publishedEntries]
   );
 
   const drugById = useMemo(() => new Map(allDrugs.map((d) => [d.id, d])), [allDrugs]);
@@ -107,12 +122,128 @@ export const ModuleCoverageDashboard: React.FC<ModuleCoverageDashboardProps> = (
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void onRefresh()}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Re-verify Sync
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                triggerTextDownload(
+                  'psychrx-phase3-module-integration-report.json',
+                  JSON.stringify(phase3Report, null, 2),
+                  'application/json'
+                )
+              }
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export JSON Module Integration Report
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void onRefresh()}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Re-verify Sync
+            </Button>
+          </div>
         </div>
       </div>
+
+      {/* 1B. Phase 3 Module Integration Governance & Verification Gates */}
+      <section className="space-y-3 rounded-lg border border-border bg-card p-5">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-foreground">
+              Phase 3 Module Integration Governance & Verification Gates
+            </h3>
+            <p className="mt-0.5 text-xs text-muted-foreground leading-relaxed">
+              {phase3Report.verificationGateSummary.publishedVsVerifiedClarification}
+            </p>
+          </div>
+          <span className="shrink-0 font-mono text-[11px] text-amber-800 dark:text-amber-300">
+            {phase3Report.verificationGateSummary.monographNestedCitationSignOffPendingCount}{' '}
+            monograph citations pending sign-off
+          </span>
+        </div>
+
+        <div className="overflow-x-auto rounded-md border border-border">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-border bg-muted/50 text-muted-foreground">
+              <tr>
+                <th className="px-3 py-2.5 font-medium">Module</th>
+                <th className="px-3 py-2.5 font-medium">Linked Meds</th>
+                <th className="px-3 py-2.5 font-medium">Statements (Verified / Pending)</th>
+                <th className="px-3 py-2.5 font-medium text-right">Citation %</th>
+                <th className="px-3 py-2.5 font-medium text-right">Protocols (Pub / Ver)</th>
+                <th className="px-3 py-2.5 font-medium text-right">Safety Issues</th>
+                <th className="px-3 py-2.5 font-medium">Gate Status & Unavailable Functions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {phase3Report.moduleRows.map((row) => (
+                <tr key={row.moduleId} className="hover:bg-muted/20 align-top">
+                  <td className="px-3 py-2.5 font-semibold text-foreground whitespace-nowrap">
+                    {row.moduleName}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-foreground whitespace-nowrap">
+                    {row.linkedMedications}/{row.totalPublishedMedications}
+                    <div className="text-[11px] font-normal text-muted-foreground">
+                      {row.missingSourceDataCount} missing
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                    <span className="text-foreground font-semibold">{row.availableStatements}</span>
+                    <div className="text-[11px] text-muted-foreground">
+                      {row.clinicallyVerifiedStatements} verified ·{' '}
+                      {row.unverifiedOrPendingSignoffStatements} pending
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-foreground whitespace-nowrap">
+                    {row.citationCoveragePct}%
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-foreground whitespace-nowrap">
+                    {row.publishedProtocols} / {row.verifiedProtocols}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                    <span
+                      className={
+                        row.unresolvedSafetyCriticalIssues > 0
+                          ? 'font-semibold text-red-700 dark:text-red-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }
+                    >
+                      {row.unresolvedSafetyCriticalIssues}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 text-[11px] min-w-[240px]">
+                    <div className="flex items-center gap-1 font-medium">
+                      {row.verificationGateStatus === 'awaiting_verified_datasets' ? (
+                        <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
+                          <Lock className="h-3 w-3 shrink-0" />
+                          Awaiting Verified Datasets
+                        </span>
+                      ) : row.verificationGateStatus === 'operational_with_gated_calculators' ? (
+                        <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400">
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          Operational (Calculators Gated)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          Operational (Monograph-Driven)
+                        </span>
+                      )}
+                    </div>
+                    {row.unavailableFunctions.length > 0 && (
+                      <ul className="mt-1 list-disc pl-4 text-muted-foreground space-y-0.5">
+                        {row.unavailableFunctions.map((fn, idx) => (
+                          <li key={idx}>{fn}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* 2. Top-Level Coverage & Governance Summary Grid */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">

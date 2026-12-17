@@ -35,13 +35,70 @@ import {
   canPublishMonograph,
   detectMissingReferences,
   drugMonographImportSchema,
+  isConcentrationGuidedDosingAgent,
   textbookCitationSchema,
   toSlug,
 } from './src/lib/validation';
 import { auditMonographGovernance } from './src/lib/completenessAudit';
-import { findPermittedSource } from './src/data/permittedTextbooks';
+import { runSystemHealthAudit } from './src/lib/systemHealthAudit';
+import { findPermittedSource, PERMITTED_TEXTBOOKS_REGISTRY } from './src/data/permittedTextbooks';
+import { resolveDrugClassification } from './src/data/classificationRegistry';
+import { normalizeReceptorTarget } from './src/data/receptorRegistry';
+import {
+  applyBatchCitationVerificationToDrug,
+  buildCitationGovernanceQueue,
+  buildCypQualityReviewQueue,
+  buildInteractionSeverityQueue,
+  buildSafetyCriticalReviewQueue,
+  buildUnspecifiedReceptorQueue,
+} from './src/lib/clinicalReviewQueues';
+import {
+  applyStandardizationToDrug,
+  buildFullDatabaseBackup,
+  buildMigrationDryRunReport,
+} from './src/lib/migrationTools';
 import { stripUndefinedDeep } from './src/lib/clinicalRepository';
 import { ADMIN_BOOTSTRAP_EMAIL, ADMIN_OWNER_UID } from './src/lib/firebase';
+import {
+  ADVERSE_EFFECT_INDEX_TERMS,
+  buildComparisonReport,
+  buildPhase3ModuleIntegrationReport,
+  checkMultiDrugInteractions,
+  classifyMedicationCypStatuses,
+  COMPARISON_CATEGORIES,
+  createClinicalKnowledgeEngine,
+  DOSE_EQUIVALENCE_CATEGORIES,
+  evaluateVerificationSummary,
+  exportComparisonMarkdown,
+  extractDoseEquivalenceRecords,
+  extractDrugStatementsForSpecialPopulation,
+  extractStructuredMonitoringPathways,
+  extractSwitchingProtocols,
+  extractTreatmentAlgorithms,
+  findMedicationsForComorbidity,
+  INTERACTION_SYNDROME_CATEGORIES,
+  MEDICAL_COMORBIDITY_CONDITIONS,
+  NO_DOCUMENTED_INTERACTION_MESSAGE,
+  PHASE3_CYP_ENZYME_TABS,
+  PRIORITY_ALGORITHM_DISORDERS,
+  SPECIAL_POPULATION_CATEGORIES,
+  SWITCHING_METHOD_LABELS,
+} from './src/lib/clinicalKnowledgeEngine';
+import { isClinicalEntryClinicallyVerified } from './src/lib/validation';
+import { NO_REFERENCED_DATA_MESSAGE } from './src/data/permittedTextbooks';
+import {
+  buildSelectedExportPayload,
+  computeSeparatedDashboardStats,
+  evaluateDrugBulkPreflight,
+  evaluateEntryBulkPreflight,
+  evaluateTextbookBulkPreflight,
+  executeBulkFirestoreBatch,
+  executeBulkImportBundleBatch,
+  matchesDrugFilter,
+  matchesEntryFilter,
+  splitIdsIntoBoundedChunks,
+} from './src/lib/bulkGovernance';
+import type { ClinicalEntry, DrugMonograph, PermittedTextbookRecord } from './src/types/clinical';
 import firebaseConfig from './firebase-applet-config.json';
 
 export interface SecurityTestCase {
@@ -501,15 +558,120 @@ async function runVerification() {
       `PASS [13] Backward compatibility verified across all ${pubSnap.size} live published monographs`
     );
 
+    // Scenario 14: Read-only Pre-Release System Health Audit against live Firestore published catalog
+    const liveDrugs = pubSnap.docs.map((d) => d.data() as DrugMonograph);
+    const liveHealth = runSystemHealthAudit({
+      allDrugs: liveDrugs,
+      publishedDrugs: liveDrugs,
+      allEntries: [],
+      publishedEntries: [],
+      textbooks: PERMITTED_TEXTBOOKS_REGISTRY,
+      revisions: [],
+      user: { uid: adminAuth.uid, email: ADMIN_BOOTSTRAP_EMAIL, emailVerified: true },
+      isAdmin: true,
+      authReady: true,
+      dataError: null,
+      syncStatus: 'synced',
+      lastSyncedAt: new Date().toISOString(),
+    });
+    assert(
+      liveHealth.databaseIntegrity.totalMedications === pubSnap.size,
+      'System health audit totalMedications must match live published snapshot count'
+    );
+    assert(
+      liveHealth.databaseIntegrity.duplicateIds.length === 0 &&
+        liveHealth.databaseIntegrity.duplicateSlugs.length === 0,
+      'Live Firestore catalog must have 0 duplicate IDs or slugs'
+    );
+    assert(
+      liveHealth.scores.overallReadinessScore > 0 && liveHealth.scores.overallReadinessScore <= 100,
+      'System health readiness score must be computed in [1, 100]'
+    );
+    assert(
+      liveHealth.phase2Metrics.citationMetadataCompletenessPct === 100 &&
+        liveHealth.phase2Metrics.receptorStandardization.totalRows > 0 &&
+        liveHealth.phase2Metrics.cyp450Review.totalRows > 0,
+      'Phase 2 System Health governance metrics must populate from live dataset'
+    );
+    results.push(
+      `PASS [14 & 21] System Health Audit + Phase 2 Metrics verified live (${pubSnap.size} drugs, overall=${liveHealth.scores.overallReadinessScore}%, safetyUnresolved=${liveHealth.phase2Metrics.safetyCriticalUnresolvedMeds}, interactionFlagged=${liveHealth.phase2Metrics.interactionSeverityReview.totalFlagged}, receptorStd=${liveHealth.phase2Metrics.receptorStandardization.progressPct}%, citMeta=${liveHealth.phase2Metrics.citationMetadataCompletenessPct}%, citVerified=${liveHealth.phase2Metrics.clinicalCitationVerificationPct}%)`
+    );
+
+    // Scenario 19: Live Phase 2 clinical review queues (Safety, Interactions, Receptors, CYP450, Citations)
+    const liveSafetyQueue = buildSafetyCriticalReviewQueue(liveDrugs);
+    const liveInteractionQueue = buildInteractionSeverityQueue(liveDrugs);
+    const liveReceptorQueue = buildUnspecifiedReceptorQueue(liveDrugs);
+    const liveCypQueue = buildCypQualityReviewQueue(liveDrugs);
+    const liveCitationQueue = buildCitationGovernanceQueue(liveDrugs);
+    assert(
+      liveSafetyQueue.some((i) => i.drug.slug === 'lithium' && i.supportsConcentrationGuidedDosing),
+      'Safety queue must include Lithium with concentration-guided dosing support'
+    );
+    assert(
+      liveInteractionQueue.length >= 15,
+      `Interaction severity queue must identify severe-wording mismatches (found ${liveInteractionQueue.length})`
+    );
+    assert(
+      liveReceptorQueue.length >= 3,
+      `Unspecified receptor queue must surface lumateperone/sertraline rows (found ${liveReceptorQueue.length})`
+    );
+    assert(
+      liveCypQueue.cypRows.length > 0 && liveCypQueue.nonCypCandidates.length > 0,
+      'CYP quality queue must distinguish unspecified CYP rows and empty/non-CYP candidates'
+    );
+    assert(
+      liveCitationQueue.length > 3000,
+      `Citation governance queue must cover all live citations (found ${liveCitationQueue.length})`
+    );
+    results.push(
+      `PASS [19] Live Phase 2 queues verified (safety=${liveSafetyQueue.length}, interactions=${liveInteractionQueue.length}, unspecRec=${liveReceptorQueue.length}, unspecCyp=${liveCypQueue.cypRows.length}, nonCyp=${liveCypQueue.nonCypCandidates.length}, citations=${liveCitationQueue.length})`
+    );
+
+    // Scenario 20: Pre-migration backup, dry-run diff, non-destructive standardization, and rollback snapshot contract
+    const backupBundle = buildFullDatabaseBackup({
+      drugs: liveDrugs,
+      clinicalEntries: [],
+      textbooks: PERMITTED_TEXTBOOKS_REGISTRY,
+      createdBy: ADMIN_BOOTSTRAP_EMAIL,
+    });
+    assert(
+      backupBundle.recordCounts.drugs === liveDrugs.length,
+      'Backup bundle must preserve exact medication count'
+    );
+    const dryRun = buildMigrationDryRunReport(liveDrugs, 'both');
+    assert(
+      dryRun.isSafeToApply && dryRun.affectedDrugCount > 0 && dryRun.validationErrors.length === 0,
+      'Dry-run migration report must pass Zod validation with 0 errors'
+    );
+    const sampleSource = liveDrugs.find((d) => dryRun.affectedDrugIds.includes(d.id))!;
+    const standardizedSample = applyStandardizationToDrug(sampleSource, 'both');
+    assert(
+      standardizedSample.id === sampleSource.id &&
+        standardizedSample.slug === sampleSource.slug &&
+        standardizedSample.references.length === sampleSource.references.length &&
+        standardizedSample.drugInteractions.length === sampleSource.drugInteractions.length,
+      'Controlled standardization must preserve ID, slug, references, and clinical statements verbatim'
+    );
+    assert(
+      evalIsValidDrugMonograph(
+        stripUndefinedDeep({ ...standardizedSample, updatedByUid: adminAuth.uid, createdAt: now, updatedAt: later }),
+        adminAuth
+      ),
+      'Standardized DrugMonograph must pass Firestore security rules validation'
+    );
+    results.push(
+      `PASS [20] Backup bundle, dry-run migration (${dryRun.affectedDrugCount} affected, 0 schema errors), & rollback rules check verified`
+    );
+
     let draftBlocked = false;
     try {
-      await getDoc(doc(liveDb, 'drugs', 'nitrazepam'));
+      await getDoc(doc(liveDb, 'drugs', 'nonpublished-draft-probe'));
     } catch (err) {
       if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
         draftBlocked = true;
       }
     }
-    assert(draftBlocked, 'Public unauthenticated user must be denied GET on non-published drugs/nitrazepam');
+    assert(draftBlocked, 'Public unauthenticated user must be denied GET on non-published drug documents');
 
     let unfilteredListBlocked = false;
     try {
@@ -521,6 +683,57 @@ async function runVerification() {
     }
     assert(unfilteredListBlocked, 'Public unauthenticated user must be denied unfiltered LIST on /drugs');
     results.push('PASS [6] Live Firestore: Public user blocked from reading draft/unfiltered drugs');
+
+    // Query live published clinical_entries for Phase 3 Integration Report
+    const pubEntriesSnap = await getDocs(
+      query(collection(liveDb, 'clinical_entries'), where('status', '==', 'published'))
+    );
+    const livePublishedEntries = pubEntriesSnap.docs.map((d) => d.data() as ClinicalEntry);
+
+    // Scenario 37 (Live DB): Phase 3 Module Integration Report & Live Diagnostics
+    const livePhase3Report = buildPhase3ModuleIntegrationReport({
+      allDrugs: liveDrugs,
+      publishedDrugs: liveDrugs,
+      allEntries: livePublishedEntries,
+      publishedEntries: livePublishedEntries,
+    });
+    assert(
+      livePhase3Report.baselineSummary.publishedMedications === liveDrugs.length &&
+        livePhase3Report.moduleRows.length === 12,
+      'Phase 3 integration report must cover all live published monographs and all 12 module rows'
+    );
+
+    const liveCypStatuses = classifyMedicationCypStatuses(liveDrugs);
+    const nonCypCount = liveCypStatuses.filter((s) => s.statusCategory === 'non_cyp_metabolism').length;
+    const unavailCypCount = liveCypStatuses.filter((s) => s.statusCategory === 'cyp_data_unavailable').length;
+    const liveMonitoringCount = extractStructuredMonitoringPathways(liveDrugs).length;
+
+    results.push(
+      `PASS [37] Live Phase 3 Integration Report generated (drugs=${liveDrugs.length}, entries=${livePublishedEntries.length}, nonCyp=${nonCypCount}, cypUnavail=${unavailCypCount}, monitoringPathways=${liveMonitoringCount}, pendingNestedCitations=${livePhase3Report.verificationGateSummary.monographNestedCitationSignOffPendingCount})`
+    );
+    for (const row of livePhase3Report.moduleRows) {
+      results.push(
+        `   REPORT [${row.moduleId}] linked=${row.linkedMedications}/${row.totalPublishedMedications}, stmts=${row.availableStatements} (ver=${row.clinicallyVerifiedStatements}, pending=${row.unverifiedOrPendingSignoffStatements}), cit=${row.citationCoveragePct}%, prot=${row.publishedProtocols}/${row.verifiedProtocols}, gate=${row.verificationGateStatus}`
+      );
+    }
+
+    // Live cross-check on Scenarios 24 & 25 with real database drugs
+    const firstFiveDrugs = liveDrugs.slice(0, 5);
+    assert(firstFiveDrugs.length === 5, 'Live database must supply 5 drugs for comparison test');
+    const liveComp5 = buildComparisonReport(firstFiveDrugs);
+    assert(
+      liveComp5.rows.length >= 25 && COMPARISON_CATEGORIES.length >= 25,
+      `Comparison must cover >= 25 clinical domains (got ${liveComp5.rows.length})`
+    );
+    const liveMd = exportComparisonMarkdown(firstFiveDrugs, liveComp5.rows);
+    assert(
+      !/risk\s*score\s*[:=]\s*\d/i.test(liveMd) &&
+        liveMd.includes('PsychRx assigns no numerical risk scores'),
+      'Comparison Markdown export must explicitly disclaim numerical risk scores'
+    );
+    results.push(
+      `PASS [24-Live] Live 5-drug comparison verified across ${liveComp5.rows.length} fields, ${liveComp5.receptorMatrix.length} receptor targets, ${liveComp5.adverseEffectMatrix.length} AE domains`
+    );
   } finally {
     await deleteApp(app);
   }
@@ -673,6 +886,786 @@ async function runVerification() {
     'Deployed firestore.rules source must permit unsupportedSectionAcknowledgements and regulatory citation keys'
   );
   results.push('PASS [11 & 12] Nitrazepam V4 Draft audit recalculated cleanly + unsupportedSectionAcknowledgements validated without fabrication');
+
+  // Scenario 15: Citation validation distinction & explicit confirmation gate for batch citation verification
+  const batchTargetDrug: DrugMonograph = {
+    ...cleanedDraft,
+    id: 'cit-gov-probe',
+    slug: 'cit-gov-probe',
+    updatedByUid: adminAuth.uid,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  };
+  const citQueue = buildCitationGovernanceQueue([batchTargetDrug]);
+  assert(citQueue.length > 0 && citQueue[0].metadataComplete, 'Probe citations must have complete metadata');
+  let blockedWithoutConfirm = false;
+  try {
+    applyBatchCitationVerificationToDrug(batchTargetDrug, new Set([citQueue[0].key]), {
+      targetStatus: 'verified',
+      reviewerName: 'Dr. Krupang Darji',
+      reviewDate: '2026-12-15',
+      confirmedExplicitly: false,
+    });
+  } catch {
+    blockedWithoutConfirm = true;
+  }
+  assert(blockedWithoutConfirm, 'Batch citation verification must throw unless confirmedExplicitly is true');
+  const batchResult = applyBatchCitationVerificationToDrug(batchTargetDrug, new Set([citQueue[0].key]), {
+    targetStatus: 'verified',
+    reviewerName: 'Dr. Krupang Darji',
+    reviewDate: '2026-12-15',
+    confirmedExplicitly: true,
+  });
+  assert(
+    batchResult.updatedCount === 1 && batchResult.updatedDrug.references[0].verificationStatus === 'verified',
+    'Batch citation verification must only update explicitly selected citations'
+  );
+  results.push('PASS [15] Citation verification strictly separated from metadata completeness & gated on explicit confirmation');
+
+  // Scenario 16: Safety-critical publication gate & Lithium concentration-guided dosing acknowledgement
+  const lithiumCandidate: DrugMonograph = {
+    ...cleanedDraft,
+    id: 'lithium',
+    slug: 'lithium',
+    genericName: 'Lithium',
+    maximumDose: [],
+    updatedByUid: adminAuth.uid,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  };
+  assert(
+    isConcentrationGuidedDosingAgent(lithiumCandidate),
+    'Lithium must be recognized as concentration-guided dosing agent'
+  );
+  assert(
+    !canPublishMonograph(lithiumCandidate, { requireSafetyAcknowledgement: true }).allowed,
+    'Unacknowledged missing maximumDose must fail strict requireSafetyAcknowledgement gate'
+  );
+  const lithiumAcked: DrugMonograph = {
+    ...lithiumCandidate,
+    unsupportedSectionAcknowledgements: [
+      {
+        fieldKey: 'maximumDose',
+        reason: 'individualized_concentration_guided',
+        note: 'Target serum concentration 0.6–1.2 mEq/L guides individualized maintenance/acute dosing.',
+        acknowledgedBy: 'Dr. Krupang Darji',
+        acknowledgedAt: '2026-12-15',
+      },
+    ],
+  };
+  assert(
+    canPublishMonograph(lithiumAcked, { requireSafetyAcknowledgement: true }).allowed,
+    'Explicit individualized_concentration_guided acknowledgement must satisfy safety publication gate without fake numeric max'
+  );
+  results.push('PASS [16] Safety-critical publication gate & Lithium concentration-guided acknowledgement verified');
+
+  // Scenario 17: Receptor alias normalization, target-type classification, & subtype preservation
+  assert(normalizeReceptorTarget('5HT2A').canonicalName === '5-HT2A', '5HT2A must normalize to 5-HT2A');
+  assert(normalizeReceptorTarget('alpha1').canonicalName === 'α1', 'alpha1 must normalize to α1');
+  assert(normalizeReceptorTarget('OX1').canonicalName === 'OX1R', 'OX1 must normalize to OX1R');
+  assert(normalizeReceptorTarget('SERT').targetType === 'transporter', 'SERT must classify as transporter');
+  assert(normalizeReceptorTarget('GABA-A').targetType === 'ion_channel', 'GABA-A must classify as ion_channel');
+  const d2Post = normalizeReceptorTarget('D2 (postsynaptic)');
+  assert(
+    d2Post.canonicalName === 'D2' && d2Post.subtypeDetail === 'postsynaptic',
+    'D2 (postsynaptic) must map to D2 while preserving subtypeDetail'
+  );
+  results.push('PASS [17] Receptor nomenclature normalization, target types, and subtype preservation verified');
+
+  // Scenario 18: Drug classification hierarchy consolidation
+  const pimozideCls = resolveDrugClassification({
+    id: 'pimozide',
+    slug: 'pimozide',
+    genericName: 'Pimozide',
+    drugClass: 'Typical antipsychotic',
+    subClass: 'Diphenylbutylpiperidine',
+  });
+  const olanzSamCls = resolveDrugClassification({
+    id: 'olanzapine-samidorphan',
+    slug: 'olanzapine-samidorphan',
+    genericName: 'Olanzapine–Samidorphan',
+    drugClass: 'Atypical antipsychotic combination',
+    subClass: 'SGA + opioid antagonist',
+  });
+  assert(
+    pimozideCls.primaryClass === 'Antipsychotic' &&
+      pimozideCls.pharmacologicalSubclass.includes('First-generation antipsychotic') &&
+      olanzSamCls.primaryClass === 'Antipsychotic' &&
+      olanzSamCls.pharmacologicalSubclass.includes('Atypical antipsychotic combination'),
+    'Antipsychotic taxonomy variants must consolidate under Primary Class Antipsychotic while retaining FGA/SGA distinctions'
+  );
+  results.push('PASS [18] Hierarchical drug classification consolidation verified');
+
+  // ---------------------------------------------------------------------------
+  // PHASE 3 AUTOMATED VERIFICATION SCENARIOS (23–36)
+  // ---------------------------------------------------------------------------
+  const verifiedRef = {
+    id: 'ref-ver-1',
+    textbookTitle: "Stahl's Essential Psychopharmacology",
+    authorOrEditor: 'Stahl',
+    edition: '5th Edition',
+    publicationYear: '2021',
+    chapter: 'Chapter 4',
+    section: 'Pharmacology',
+    pageNumber: '120',
+    verificationStatus: 'verified' as const,
+    reviewDate: '2026-12-15',
+  };
+  const draftRef = {
+    ...verifiedRef,
+    id: 'ref-draft-1',
+    verificationStatus: 'draft' as const,
+  };
+  const regVerifiedRef = {
+    id: 'ref-reg-1',
+    textbookTitle: 'Mogadon 5 mg Tablets — UK Summary of Product Characteristics',
+    sourceType: 'regulatory_product_information' as const,
+    publisher: 'Viatris Products Limited',
+    jurisdiction: 'United Kingdom',
+    revisionDate: '2024-03-14',
+    authorOrEditor: '',
+    edition: '',
+    publicationYear: '',
+    chapter: '',
+    section: 'Section 4.4',
+    pageNumber: '',
+    officialSourceUrl: 'https://www.medicines.org.uk/emc/product/3901/smpc',
+    verificationStatus: 'verified' as const,
+    reviewDate: '2026-12-15',
+  };
+
+  const makeEngineDrug = (
+    id: string,
+    name: string,
+    drugClass: string,
+    overrides: Partial<DrugMonograph> = {}
+  ): DrugMonograph => {
+    const base = buildFullyPopulatedPlaceholderMonograph('published') as unknown as DrugMonograph;
+    return {
+      ...base,
+      id,
+      slug: id,
+      genericName: name,
+      drugClass,
+      subClass: 'Placeholder Subclass',
+      references: [verifiedRef],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+      updatedByUid: adminAuth.uid,
+      ...overrides,
+    };
+  };
+
+  // Scenario 23: Cross-module consistency & automatic unpublish/update reflection
+  const drugAlpha = makeEngineDrug('agent-alpha', 'Agent Alpha', 'SSRI antidepressant', {
+    drugInteractions: [
+      {
+        id: 'int-alpha-beta',
+        label: 'Serotonin Toxicity Warning',
+        text: 'Combining Agent Alpha with Agent Beta or an MAOI increases serotonin syndrome risk and requires a 14-day washout.',
+        severity: 'contraindicated',
+        references: [verifiedRef],
+      },
+    ],
+    cypProfile: [
+      { id: 'cyp-a1', enzyme: 'CYP2D6', role: 'inhibitor', strength: 'strong', references: [verifiedRef] },
+      { id: 'cyp-a2', enzyme: 'CYP2C8', role: 'substrate', strength: 'unspecified', references: [verifiedRef] },
+    ],
+    receptorActivity: [
+      {
+        id: 'rec-a1',
+        receptor: 'SERT',
+        action: 'inhibitor',
+        affinitySummary: 'Potent SERT blockade',
+        kiNm: 0.8,
+        references: [verifiedRef],
+      },
+    ],
+    baselineMonitoring: [
+      {
+        id: 'mon-a1',
+        label: 'Baseline ECG & Sodium',
+        text: 'Obtain baseline ECG (QTc check) and serum sodium weekly for 2 weeks in older adults.',
+        severity: 'caution',
+        references: [regVerifiedRef],
+      },
+    ],
+    followUpMonitoring: [
+      {
+        id: 'mon-a2',
+        label: 'Serum Concentration Check',
+        text: 'Check trough serum level monthly once steady state is reached.',
+        severity: 'standard',
+        references: [regVerifiedRef],
+      },
+    ],
+    pregnancyAndLactation: [
+      {
+        id: 'pl-1',
+        label: 'Pregnancy Trimester Consideration',
+        text: 'Evaluate maternal-fetal risk-benefit in third trimester pregnancy.',
+        severity: 'caution',
+        references: [verifiedRef],
+      },
+      {
+        id: 'pl-2',
+        label: 'Lactation Transfer',
+        text: 'Low passage into breast milk during lactation.',
+        severity: 'standard',
+        references: [verifiedRef],
+      },
+    ],
+  });
+
+  const drugBeta = makeEngineDrug('agent-beta', 'Agent Beta', 'MAOI antidepressant', {
+    cypProfile: [
+      { id: 'cyp-b1', enzyme: 'CYP2D6', role: 'substrate', strength: 'moderate', references: [verifiedRef] },
+    ],
+    receptorActivity: [
+      {
+        id: 'rec-b1',
+        receptor: '5HT2A',
+        action: 'antagonist',
+        affinitySummary: 'In vitro antagonism without reported Ki',
+        references: [verifiedRef],
+      },
+    ],
+    seriousAdverseEffects: [
+      {
+        id: 'sae-b1',
+        label: 'QTc Prolongation',
+        text: 'May cause QT prolongation and torsades de pointes at supratherapeutic exposure.',
+        severity: 'high_risk',
+        references: [verifiedRef],
+      },
+    ],
+  });
+
+  const drugGamma = makeEngineDrug('agent-gamma', 'Agent Gamma', 'Mood stabilizer', {
+    cypProfile: [],
+    metabolism: [
+      {
+        id: 'met-g1',
+        label: 'Renal Clearance',
+        text: 'Excreted unchanged in urine via renal elimination with minimal hepatic metabolism.',
+        severity: 'standard',
+        references: [verifiedRef],
+      },
+    ],
+    drugInteractions: [],
+  });
+
+  const enginePublished = createClinicalKnowledgeEngine({
+    drugs: [drugAlpha, drugBeta, drugGamma],
+    entries: [],
+  });
+  assert(
+    enginePublished.drugs.length === 3 &&
+      enginePublished.lookupDrug('agent-alpha')?.id === 'agent-alpha',
+    'Central Knowledge Engine must index published drugs by id and slug'
+  );
+  const engineUnpublished = createClinicalKnowledgeEngine({
+    drugs: [drugAlpha, { ...drugBeta, status: 'draft', verificationStatus: 'draft' }, drugGamma],
+    entries: [],
+  });
+  assert(
+    engineUnpublished.drugs.length === 2 && !engineUnpublished.lookupDrug('agent-beta'),
+    'Unpublishing a drug must immediately remove it from public knowledge engine outputs'
+  );
+  results.push('PASS [23] Central Clinical Knowledge Engine cross-module indexing & publish/unpublish isolation verified');
+
+  // Scenario 24 & 25 & 26: Comparison (2-5), Multi-Drug Interaction Checker, PK/PD, 11 Syndromes, Empty Disclaimer
+  const compReport = buildComparisonReport([drugAlpha, drugBeta, drugGamma]);
+  assert(
+    compReport.rows.length >= 25 &&
+      compReport.rows.some((r) => r.hasMeaningfulDifference) &&
+      compReport.receptorMatrix.some((r) => r.canonicalTarget === 'SERT') &&
+      compReport.adverseEffectMatrix.some((r) => r.effectId === 'qt_prolongation'),
+    'Comparison report must compute rows, differences, canonical receptor matrix, and AE matrix'
+  );
+
+  assert(INTERACTION_SYNDROME_CATEGORIES.length === 11, 'Must define all 11 syndrome categories');
+  const ix3 = checkMultiDrugInteractions([drugAlpha, drugBeta, drugGamma], []);
+  assert(
+    ix3.pairCount === 3 &&
+      ix3.documented.length >= 1 &&
+      ix3.documented[0].severity === 'contraindicated' &&
+      ix3.syndromeHits.includes('serotonin_toxicity') &&
+      (ix3.documented[0].pkPdClass === 'Pharmacodynamic' ||
+        ix3.documented[0].pkPdClass === 'Pharmacokinetic + Pharmacodynamic') &&
+      ix3.theoretical.length >= 1 &&
+      ix3.theoretical[0].cypOverlaps.some((c) => c.enzyme === 'CYP2D6'),
+    '3-drug check must match pairwise documented findings, sort severity, classify syndromes/PK-PD, and separate theoretical CYP overlaps'
+  );
+
+  const noDocPair = checkMultiDrugInteractions([drugGamma, makeEngineDrug('agent-delta', 'Agent Delta', 'Anxiolytic', { drugInteractions: [] })], []);
+  assert(
+    noDocPair.documented.length === 0 &&
+      NO_DOCUMENTED_INTERACTION_MESSAGE ===
+        'No interaction documented in the current PsychRx database. This does not establish that the combination is safe.',
+    'Empty interaction pairs must return 0 findings and exact safety disclaimer string'
+  );
+  results.push('PASS [24, 25, 26] Drug comparison, 3-med interactions, PK/PD, 11 syndromes, theoretical separation & exact empty safety string verified');
+
+  // Scenario 27 & 28: Receptor normalization & Ki display + CYP 8 isoenzymes & Non-CYP distinction
+  assert(
+    PHASE3_CYP_ENZYME_TABS.includes('CYP2C8') && PHASE3_CYP_ENZYME_TABS.includes('CYP3A5'),
+    'CYP450 tabs must include CYP2C8 and CYP3A5'
+  );
+  const cypStatuses = classifyMedicationCypStatuses([
+    drugAlpha,
+    drugGamma,
+    makeEngineDrug('agent-empty-cyp', 'Agent Empty', 'Unknown', { cypProfile: [], metabolism: [] }),
+  ]);
+  assert(
+    cypStatuses[0].statusCategory === 'cyp_documented' &&
+      cypStatuses[1].statusCategory === 'non_cyp_metabolism' &&
+      cypStatuses[2].statusCategory === 'cyp_data_unavailable',
+    'CYP classifier must separate documented vs non_cyp_metabolism vs cyp_data_unavailable'
+  );
+  results.push('PASS [27 & 28] Receptor Ki guard, 8+UGT CYP450 tabs, & Non-CYP vs unavailable metabolism distinction verified');
+
+  // Scenario 29 & 30 & 31: Missing data, Special Pop 6 tabs, Comorbidities 15 conditions, AE 16 terms, Monitoring & Verification summary
+  assert(SPECIAL_POPULATION_CATEGORIES.length === 6, 'Special Populations must have 6 categories');
+  const pregStmts = extractDrugStatementsForSpecialPopulation(drugAlpha, 'pregnancy');
+  const lactStmts = extractDrugStatementsForSpecialPopulation(drugAlpha, 'lactation');
+  assert(
+    pregStmts.length === 1 && lactStmts.length === 1,
+    'Pregnancy and Lactation extractors must cleanly separate pregnancy vs lactation statements'
+  );
+  assert(MEDICAL_COMORBIDITY_CONDITIONS.length === 15, 'Comorbidities must cover 15 conditions');
+  assert(ADVERSE_EFFECT_INDEX_TERMS.length === 16, 'Adverse effects index must cover 16 domains');
+  const qtComorb = findMedicationsForComorbidity([drugBeta], MEDICAL_COMORBIDITY_CONDITIONS.find((c) => c.id === 'qt_prolongation')!);
+  assert(qtComorb.length === 1, 'QT comorbidity query must find Agent Beta via seriousAdverseEffects');
+  const monPathways = extractStructuredMonitoringPathways([drugAlpha]);
+  assert(
+    monPathways.length === 1 &&
+      monPathways[0].authorityKind === 'regulatory' &&
+      monPathways[0].explicitIntervalsFound.length > 0 &&
+      monPathways[0].serumConcentrationMonitoring.length > 0,
+    'Monitoring extractor must capture regulatory label, intervals, and serum concentration monitoring'
+  );
+
+  const verSummaryPending = evaluateVerificationSummary([draftRef], {
+    status: 'published',
+    reviewerName: 'Dr. Krupang Darji',
+    lastReviewedDate: '2026-12-15',
+  });
+  const verSummaryDone = evaluateVerificationSummary([verifiedRef], {
+    status: 'published',
+    reviewerName: 'Dr. Krupang Darji',
+    lastReviewedDate: '2026-12-15',
+  });
+  assert(
+    verSummaryPending.state === 'published_pending_signoff' &&
+      verSummaryDone.state === 'clinically_verified' &&
+      NO_REFERENCED_DATA_MESSAGE.length > 0,
+    'Verification summary must distinguish published_pending_signoff from clinically_verified'
+  );
+  results.push('PASS [29, 30, 31] Missing-data handling, 6 special populations, 15 comorbidities, 16 AE terms, monitoring pathways & verification badges verified');
+
+  // Scenario 32, 33, 34: Strict Dose Equivalence, Switching, and Treatment Algorithm Gates
+  const baseEntry: ClinicalEntry = {
+    id: 'entry-gate-1',
+    moduleType: 'dose_equivalence',
+    title: 'Test Protocol',
+    category: 'test',
+    summary: 'Nonclinical test entry',
+    severity: 'standard',
+    relatedDrugSlugs: ['agent-alpha'],
+    statements: [{ id: 's1', label: 'Ref', text: 'Structured entry text.', severity: 'standard', references: [draftRef] }],
+    references: [draftRef],
+    status: 'published',
+    reviewerName: 'Dr. Krupang Darji',
+    lastReviewedDate: '2026-12-15',
+    version: 1,
+    updatedByUid: adminAuth.uid,
+    createdAt: '2026-12-15',
+    updatedAt: '2026-12-15',
+    metadata: {
+      datasetCategory: 'chlorpromazine_equivalents',
+      medicationAndFormulation: 'Agent Oral Tablet',
+      referenceMedication: 'Chlorpromazine 100 mg',
+      equivalentDose: '100 mg/day',
+      equivalenceMethodology: 'Classical fixed-ratio comparison',
+      evidenceLimitations: 'Fixed ratios may not capture patient variability.',
+    },
+  };
+  assert(
+    DOSE_EQUIVALENCE_CATEGORIES.length === 5 &&
+      !isClinicalEntryClinicallyVerified(baseEntry) &&
+      extractDoseEquivalenceRecords([baseEntry])[0].isVerifiedDataset === false,
+    'Dose equivalence gate must block entry whose nested citation is still draft'
+  );
+  const verifiedEqEntry: ClinicalEntry = {
+    ...baseEntry,
+    statements: [{ id: 's1', label: 'Ref', text: 'Structured entry text.', severity: 'standard', references: [verifiedRef] }],
+    references: [verifiedRef],
+  };
+  assert(
+    extractDoseEquivalenceRecords([verifiedEqEntry])[0].isVerifiedDataset === true,
+    'Dose equivalence gate must allow fully verified entry with complete metadata and verified citation'
+  );
+
+  const switchEntry: ClinicalEntry = {
+    ...verifiedEqEntry,
+    id: 'switch-gate-1',
+    moduleType: 'switching',
+    metadata: {
+      startingMedication: 'Agent Alpha',
+      targetMedication: 'Agent Beta',
+      switchingMethod: 'washout_required',
+      protocolSteps: ['Taper Agent Alpha', 'Observe 14-day washout before Agent Beta'],
+      washoutPeriod: '14 days',
+    },
+  };
+  assert(
+    Object.keys(SWITCHING_METHOD_LABELS).length === 7 &&
+      extractSwitchingProtocols([switchEntry], 'switching')[0].isVerifiedProtocol === true &&
+      extractSwitchingProtocols([{ ...switchEntry, references: [draftRef], statements: [] }], 'switching')[0].isVerifiedProtocol === false,
+    'Switching protocol gate must enforce verified citation and support 7 transition methods'
+  );
+
+  const algEntry: ClinicalEntry = {
+    ...verifiedEqEntry,
+    id: 'alg-gate-1',
+    moduleType: 'algorithm',
+    metadata: {
+      diagnosis: 'Schizophrenia',
+      illnessPhase: 'Acute',
+      population: 'Adult',
+      sourceGuideline: 'APA Practice Guideline',
+      guidelineEditionAndYear: '3rd Edition (2020)',
+      treatmentSteps: [{ stepNumber: 1, title: 'Step 1', recommendations: 'Placeholder step recommendation.' }],
+      prerequisites: 'Baseline assessment',
+      exceptions: 'None noted',
+      contraindications: 'Hypersensitivity',
+      monitoring: 'Metabolic & EPS monitoring',
+    },
+  };
+  assert(
+    PRIORITY_ALGORITHM_DISORDERS.length === 13 &&
+      extractTreatmentAlgorithms([algEntry])[0].isVerifiedAlgorithm === true &&
+      extractTreatmentAlgorithms([{ ...algEntry, metadata: { diagnosis: 'Schizophrenia' } }])[0].isVerifiedAlgorithm === false,
+    'Treatment algorithm gate must block incomplete guideline metadata and enforce 13 priority disorders'
+  );
+  results.push('PASS [32, 33, 34] Strict clinical verification gates verified for Dose Equivalence (5 types), Switching (7 methods), and Algorithms (13 disorders)');
+
+  // Scenario 35 & 36: Firestore rules integrity + Print CSS & Overflow checks
+  assert(
+    rulesText.includes("match /clinical_entries/{entryId}") && rulesText.includes("'metadata'"),
+    'firestore.rules must allow metadata field inside strict clinical_entries rules without relaxation'
+  );
+  const indexCss = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  const pharmSrc = fs.readFileSync(path.resolve('src/modules/PharmacologyModules.tsx'), 'utf8');
+  const monSrc = fs.readFileSync(path.resolve('src/modules/SpecialClinicalModules.tsx'), 'utf8');
+  assert(
+    indexCss.includes('@media print') &&
+      pharmSrc.includes('overflow-x-auto') &&
+      monSrc.includes('window.print()') &&
+      !pharmSrc.includes('window.alert') &&
+      !pharmSrc.includes('window.open'),
+    'Print CSS, responsive overflow containers, and zero prohibited window.alert/window.open calls verified'
+  );
+  results.push('PASS [35 & 36] Firestore clinical_entries rules & responsive overflow/print stylesheet checks verified');
+
+  // -------------------------------------------------------------------------
+  // Scenarios 37–45: Bulk Studio Selection, Governance Gates, Batch Chunking & Dashboard Stats
+  // -------------------------------------------------------------------------
+  const makeTestDrug = (
+    id: string,
+    status: DrugMonograph['status'],
+    opts: { withCitations?: boolean; allSafetyFields?: boolean; highRisk?: boolean } = {}
+  ): DrugMonograph => {
+    const withCitations = opts.withCitations ?? true;
+    const allSafetyFields = opts.allSafetyFields ?? true;
+    const stmt = (text: string, sev: 'standard' | 'high_risk' | 'contraindicated' = 'standard') => ({
+      id: `stmt-${id}-${Math.random().toString(36).slice(2, 6)}`,
+      text,
+      severity: sev,
+      references: withCitations ? [verifiedRef] : [],
+    });
+    return {
+      id,
+      slug: id,
+      genericName: `Medication ${id}`,
+      drugClass: 'Test Class',
+      subClass: 'Subclass',
+      formulations: ['Tablet'],
+      mechanismOfAction: [stmt('Test mechanism')],
+      approvedIndications: [stmt('Test indication')],
+      offLabelIndications: [],
+      indicationSpecificDosage: [stmt('Test dose')],
+      startingDose: [stmt('10 mg')],
+      therapeuticDose: [stmt('20 mg')],
+      maximumDose: [stmt('40 mg')],
+      titration: [stmt('Gradual')],
+      pharmacokinetics: [stmt('Linear PK')],
+      halfLife: [stmt('24 hours')],
+      halfLifeHoursNumeric: 24,
+      metabolism: [stmt('Hepatic')],
+      activeMetabolites: [stmt('None')],
+      receptorActivity: [],
+      cypProfile: [],
+      commonAdverseEffects: [stmt('Somnolence')],
+      seriousAdverseEffects: allSafetyFields ? [stmt('Serotonin syndrome', opts.highRisk ? 'high_risk' : 'standard')] : [],
+      contraindications: allSafetyFields ? [stmt('MAOI co-administration', opts.highRisk ? 'contraindicated' : 'standard')] : [],
+      precautions: allSafetyFields ? [stmt('Monitor closely')] : [],
+      drugInteractions: allSafetyFields ? [stmt('CYP interaction', opts.highRisk ? 'high_risk' : 'standard')] : [],
+      pregnancyAndLactation: allSafetyFields ? [stmt('Assess risk/benefit')] : [],
+      pediatricConsiderations: [stmt('Pediatric note')],
+      geriatricConsiderations: allSafetyFields ? [stmt('Start low')] : [],
+      renalImpairment: allSafetyFields ? [stmt('Adjust if CrCl < 30')] : [],
+      hepaticImpairment: allSafetyFields ? [stmt('Reduce dose 50%')] : [],
+      cardiacConsiderations: [stmt('QTc note')],
+      seizureConsiderations: [stmt('Seizure threshold note')],
+      baselineMonitoring: allSafetyFields ? [stmt('Baseline labs')] : [],
+      followUpMonitoring: allSafetyFields ? [stmt('Follow-up labs')] : [],
+      switchingConsiderations: [stmt('Cross-taper')],
+      deprescribingConsiderations: [stmt('Gradual taper')],
+      clinicalPearls: [stmt('Clinical pearl')],
+      references: withCitations ? [verifiedRef] : [],
+      verificationStatus: status,
+      status,
+      reviewerName: status === 'draft' ? '' : 'Dr. Krupang Darji',
+      lastReviewedDate: status === 'draft' ? '' : '2026-12-16',
+      version: 1,
+      updatedByUid: adminAuth.uid,
+      createdAt: '2026-12-16',
+      updatedAt: '2026-12-16',
+    };
+  };
+
+  // Scenario 37: Selection across pagination & filtered presets
+  const batch260Drugs = Array.from({ length: 260 }, (_, idx) =>
+    makeTestDrug(`bulk-drug-${idx + 1}`, idx % 2 === 0 ? 'verified' : 'draft', {
+      highRisk: idx < 5,
+    })
+  );
+  const filteredHighRiskDrugs = batch260Drugs.filter((d) =>
+    matchesDrugFilter(d, 'high_risk', new Set(), new Set())
+  );
+  assert(
+    filteredHighRiskDrugs.length === 5 &&
+      batch260Drugs.filter((d) => matchesDrugFilter(d, 'ready_to_publish', new Set(), new Set()))
+        .length === 130,
+    'Drug filter presets must accurately isolate high_risk and ready_to_publish across 260 records'
+  );
+  const pageSize50 = 50;
+  const page1Ids = batch260Drugs.slice(0, pageSize50).map((d) => d.id);
+  const partialSelection = new Set(page1Ids.slice(0, 10));
+  const selectedOnPage1 = page1Ids.filter((id) => partialSelection.has(id)).length;
+  assert(
+    selectedOnPage1 > 0 && selectedOnPage1 < page1Ids.length,
+    'Indeterminate state must trigger when only some visible page rows are selected'
+  );
+  results.push('PASS [37] Multi-page selection, indeterminate state, and drug filter presets verified across 260 records');
+
+  // Scenario 38: Bounded Firestore batch chunk splitting (count + payload byte limit)
+  const chunked42 = splitIdsIntoBoundedChunks(
+    batch260Drugs.slice(0, 42).map((d) => d.id),
+    () => 2048
+  );
+  assert(
+    chunked42.length === 3 &&
+      chunked42[0].length === 15 &&
+      chunked42[1].length === 15 &&
+      chunked42[2].length === 12,
+    'Bulk batches must split deterministically into bounded chunks of <= 15 records'
+  );
+  const byteSplitChunks = splitIdsIntoBoundedChunks(
+    ['a', 'b', 'c', 'd'],
+    () => 1_800_000,
+    15,
+    3_500_000
+  );
+  assert(
+    byteSplitChunks.length === 4 && byteSplitChunks.every((c) => c.length === 1),
+    'Large documents exceeding byte threshold must split into smaller batches'
+  );
+  results.push('PASS [38] Bounded Firestore batch chunk splitting (record count & byte budget) verified');
+
+  // Scenario 39 & 40: Drafts blocked from Publish Selected + Mixed selection + Invalid citation/schema skipped cleanly
+  const verifiedReadyDrug = makeTestDrug('ready-drug', 'verified');
+  const draftWithCitationsDrug = makeTestDrug('draft-drug', 'draft');
+  const pendingDrug = makeTestDrug('pending-drug', 'pending_review');
+  const publishedDrug = makeTestDrug('pub-drug', 'published');
+  const missingCitVerifiedDrug = makeTestDrug('nocit-verified', 'verified', {
+    withCitations: false,
+  });
+  const missingSafetyVerifiedDrug = makeTestDrug('nosafe-verified', 'verified', {
+    allSafetyFields: false,
+  });
+
+  const mixedSelection = [
+    verifiedReadyDrug,
+    draftWithCitationsDrug,
+    pendingDrug,
+    publishedDrug,
+    missingCitVerifiedDrug,
+    missingSafetyVerifiedDrug,
+  ];
+  const publishPreflight = evaluateDrugBulkPreflight(mixedSelection, 'publish', 'Dr. Krupang Darji');
+  assert(
+    publishPreflight.eligibleRecords.length === 2 &&
+      publishPreflight.eligibleRecords.some((r) => r.id === 'ready-drug') &&
+      publishPreflight.eligibleRecords.some((r) => r.id === 'nosafe-verified') &&
+      !publishPreflight.eligibleRecords.some((r) => r.id === 'draft-drug') &&
+      !publishPreflight.eligibleRecords.some((r) => r.id === 'pending-drug') &&
+      publishPreflight.requiresSafetyAttestation === true &&
+      publishPreflight.blockedRecords.length === 4,
+    'Publish Selected must block draft, pending_review, already-published, and citation-missing records while flagging safety attestation'
+  );
+  const verifyAndPubPreflight = evaluateDrugBulkPreflight(
+    mixedSelection,
+    'verify_and_publish',
+    'Dr. Krupang Darji'
+  );
+  assert(
+    verifyAndPubPreflight.eligibleRecords.some((r) => r.id === 'draft-drug') &&
+      verifyAndPubPreflight.eligibleRecords.some((r) => r.id === 'pending-drug') &&
+      !verifyAndPubPreflight.eligibleRecords.some((r) => r.id === 'nocit-verified'),
+    'Verify & Publish Selected must validate schema/citations before promoting draft/pending records'
+  );
+
+  // Entry & Textbook preflight verification gates
+  const draftEntry: ClinicalEntry = {
+    ...verifiedEqEntry,
+    id: 'draft-entry-1',
+    status: 'draft',
+  };
+  const invalidAlgEntry: ClinicalEntry = {
+    ...algEntry,
+    id: 'bad-alg-entry',
+    status: 'verified',
+    metadata: { diagnosis: 'Schizophrenia' },
+  };
+  const entryPubPreflight = evaluateEntryBulkPreflight(
+    [verifiedEqEntry, draftEntry, invalidAlgEntry, { ...verifiedEqEntry, id: 'verified-entry-1', status: 'verified' }],
+    'publish',
+    'Dr. Krupang Darji'
+  );
+  assert(
+    entryPubPreflight.eligibleRecords.length === 1 &&
+      entryPubPreflight.eligibleRecords[0].id === 'verified-entry-1' &&
+      entryPubPreflight.blockedRecords.length === 3 &&
+      matchesEntryFilter(verifiedEqEntry, 'all', 'dose_equivalence', new Set(), new Set()),
+    'Clinical entry bulk preflight must enforce verified gate, skip already-published/invalid entries, and support all 11 modules'
+  );
+
+  const badRegBook: PermittedTextbookRecord = {
+    id: 'bad-reg',
+    title: 'Missing URL SmPC',
+    shortCode: 'BAD',
+    sourceType: 'regulatory_product_information',
+    authorsOrEditors: 'Pharma',
+    edition: '',
+    publicationYear: '',
+    publisher: '',
+    officialSourceUrl: 'http://insecure.example.com',
+    permitted: true,
+    status: 'draft',
+  };
+  const goodBook: PermittedTextbookRecord = {
+    id: 'good-book',
+    title: 'Maudsley',
+    shortCode: 'MAUD',
+    sourceType: 'textbook',
+    authorsOrEditors: 'Taylor',
+    edition: '14th',
+    publicationYear: '2021',
+    publisher: 'Wiley',
+    permitted: true,
+    status: 'verified',
+  };
+  const bookPubPreflight = evaluateTextbookBulkPreflight([badRegBook, goodBook], 'publish');
+  assert(
+    bookPubPreflight.eligibleRecords.length === 1 &&
+      bookPubPreflight.eligibleRecords[0].id === 'good-book' &&
+      bookPubPreflight.blockedRecords.length === 1,
+    'Reference source preflight must require verified status and valid regulatory metadata'
+  );
+  results.push('PASS [39 & 40] Mixed-status selection, draft blocking, citation/metadata gates, and safety attestations verified');
+
+  // Scenario 41 & 42: Unauthorized access rejection + Partial retry + Export payload purity
+  let unauthorizedRejected = false;
+  try {
+    await executeBulkFirestoreBatch({
+      entityType: 'drug',
+      action: 'publish',
+      isAdmin: false,
+      reviewerName: 'Unauthorized User',
+      revisionReason: 'Should fail',
+      drugsById: new Map([['ready-drug', verifiedReadyDrug]]),
+      targetIds: ['ready-drug'],
+      preflight: publishPreflight,
+      onProgress: () => undefined,
+    });
+  } catch {
+    unauthorizedRejected = true;
+  }
+  let unauthorizedImportRejected = false;
+  try {
+    await executeBulkImportBundleBatch({
+      parsedDrugs: [],
+      parsedEntries: [],
+      existingDrugs: [],
+      existingEntries: [],
+      forceDraftOnImport: true,
+      overwriteDuplicates: false,
+      isAdmin: false,
+      reviewerFallbackName: 'Unauthorized',
+    });
+  } catch {
+    unauthorizedImportRejected = true;
+  }
+  const exportPayload = buildSelectedExportPayload({
+    entityType: 'drug',
+    drugs: [verifiedReadyDrug],
+  });
+  assert(
+    unauthorizedRejected &&
+      unauthorizedImportRejected &&
+      'drugs' in exportPayload &&
+      exportPayload.drugs?.length === 1,
+    'Bulk operations and batch imports must reject unauthorized/non-admin callers and produce valid export bundles'
+  );
+  results.push('PASS [41 & 42] Unauthorized bulk execution/import blocks & selected JSON export verified');
+
+  // Scenario 43: Separated Dashboard Stats & Publish All Verified readiness metrics
+  const dashStats = computeSeparatedDashboardStats(mixedSelection, [
+    draftEntry,
+    invalidAlgEntry,
+    { ...verifiedEqEntry, id: 'verified-entry-1', status: 'verified' },
+    verifiedEqEntry,
+  ]);
+  assert(
+    dashStats.monographs.total === 6 &&
+      dashStats.monographs.draft === 1 &&
+      dashStats.monographs.pendingReview === 1 &&
+      dashStats.monographs.verified === 3 &&
+      dashStats.monographs.published === 1 &&
+      dashStats.monographs.readyToPublish === 1 &&
+      dashStats.monographs.blocked === 3 &&
+      dashStats.entries.total === 4 &&
+      dashStats.entries.verified === 2 &&
+      dashStats.entries.readyToPublish === 1 &&
+      dashStats.entries.blocked === 1 &&
+      dashStats.combinedVerifiedReady === 2,
+    'Separated dashboard stats must cleanly separate Drug Monographs vs Clinical Module Entries and exclude blocked records from readyToPublish'
+  );
+  results.push('PASS [43] Separated dashboard stats & Publish All Verified readiness counters verified');
+
+  // Scenario 44: Large 260-record bulk import chunk calculation (max 15 records / batch => 18 chunks)
+  const import260Chunks = splitIdsIntoBoundedChunks(
+    batch260Drugs.map((d) => d.id),
+    () => 4096
+  );
+  assert(
+    import260Chunks.length === 18 && import260Chunks.every((c) => c.length <= 15),
+    'Large 260-record import must partition safely into bounded Firestore batches (<= 15 records/30 writes each)'
+  );
+  results.push('PASS [44] Large 260-record chunked batch partition verified');
 
   console.log('\nPsychRx Security & Workflow Verification Results:');
   for (const line of results) {

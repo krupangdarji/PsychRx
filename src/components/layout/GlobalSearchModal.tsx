@@ -3,6 +3,8 @@ import { BookMarked, FileText, Pill, Search } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/src/components/ui/dialog';
 import { Input } from '@/src/components/ui/input';
 import { useClinical } from '@/src/context/ClinicalContext';
+import { matchesDrugClassQuery } from '@/src/data/classificationRegistry';
+import { matchesReceptorSearchQuery } from '@/src/data/receptorRegistry';
 import type { NavRoute } from '@/src/types/navigation';
 
 interface GlobalSearchModalProps {
@@ -15,11 +17,11 @@ interface GlobalSearchModalProps {
 const QUICK_MODULES: Array<{ route: NavRoute; label: string; keywords: string }> = [
   { route: 'drugs', label: 'Drug Directory', keywords: 'medications monographs drugs' },
   { route: 'receptors', label: 'Receptor Pharmacology Explorer', keywords: 'd2 5ht binding affinity' },
-  { route: 'compare', label: 'Side-by-Side Comparison', keywords: 'compare matrix' },
+  { route: 'compare', label: 'Side-by-Side Comparison', keywords: 'compare comparison matrix receptor adverse' },
   { route: 'dose-equivalence', label: 'Dose Equivalence Reference', keywords: 'equivalent dose conversion' },
   { route: 'switching', label: 'Drug Switching & Cross-Tapering', keywords: 'switch taper cross' },
-  { route: 'interactions', label: 'Drug Interaction Database', keywords: 'interactions contraindications' },
-  { route: 'cyp450', label: 'CYP450 Enzyme Explorer', keywords: 'cyp2d6 cyp3a4 cyp1a2 inhibitor inducer' },
+  { route: 'interactions', label: 'Drug Interaction Database', keywords: 'interactions contraindications serotonin qt' },
+  { route: 'cyp450', label: 'CYP450 Enzyme Explorer', keywords: 'cyp1a2 cyp2b6 cyp2c8 cyp2c9 cyp2c19 cyp2d6 cyp3a4 cyp3a5 ugt inhibitor inducer substrate' },
   { route: 'special-populations', label: 'Special Population Prescribing', keywords: 'pregnancy lactation pediatric geriatric' },
   { route: 'comorbidities', label: 'Medical Comorbidities', keywords: 'physical health medical comorbidity renal hepatic cardiac seizure' },
   { route: 'monitoring', label: 'Medication Monitoring', keywords: 'baseline followup labs ecg' },
@@ -54,17 +56,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const results = useMemo(() => {
     const q = queryText.trim().toLowerCase();
-    const drugs = publishedDrugs
-      .filter(
-        (d) =>
-          !q ||
-          d.genericName.toLowerCase().includes(q) ||
-          d.drugClass.toLowerCase().includes(q) ||
-          (d.subClass || '').toLowerCase().includes(q) ||
-          (d.receptorActivity || []).some((r) => r.receptor.toLowerCase().includes(q)) ||
-          (d.cypProfile || []).some((c) => c.enzyme.toLowerCase().includes(q))
-      )
-      .slice(0, 8);
+    const matchedDrugs = publishedDrugs.filter(
+      (d) =>
+        !q ||
+        d.genericName.toLowerCase().includes(q) ||
+        matchesDrugClassQuery(d, q) ||
+        (d.formulations || []).some((f) => f.toLowerCase().includes(q)) ||
+        (d.approvedIndications || []).some((s) => s.text.toLowerCase().includes(q)) ||
+        (d.offLabelIndications || []).some((s) => s.text.toLowerCase().includes(q)) ||
+        (d.receptorActivity || []).some((r) => matchesReceptorSearchQuery(r.receptor, q)) ||
+        (d.cypProfile || []).some((c) => c.enzyme.toLowerCase().includes(q))
+    );
+    const drugs = matchedDrugs.slice(0, 8);
 
     const entries = publishedEntries
       .filter(
@@ -87,7 +90,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         m.keywords.toLowerCase().includes(q)
     ).slice(0, 6);
 
-    return { drugs, entries, books, modules };
+    return { drugs, totalDrugMatches: matchedDrugs.length, entries, books, modules };
   }, [queryText, publishedDrugs, publishedEntries, textbooks]);
 
   const mapModuleTypeToRoute = (type: string): NavRoute => {
@@ -119,7 +122,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             autoFocus
             value={queryText}
             onChange={(e) => setQueryText(e.target.value)}
-            placeholder="Search published monographs, clinical modules, or permitted textbooks..."
+            placeholder="Search monographs, indications, receptors, CYP450, or textbooks..."
             className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
           />
         </div>
@@ -128,7 +131,14 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           {/* Published Monographs */}
           {results.drugs.length > 0 && (
             <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-muted-foreground">Published Monographs</p>
+              <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
+                <span>Published Monographs</span>
+                <span className="font-mono font-normal tabular-nums">
+                  {results.totalDrugMatches > results.drugs.length
+                    ? `Showing ${results.drugs.length} of ${results.totalDrugMatches}`
+                    : `${results.totalDrugMatches} match${results.totalDrugMatches === 1 ? '' : 'es'}`}
+                </span>
+              </div>
               {results.drugs.map((drug) => (
                 <button
                   key={drug.id}

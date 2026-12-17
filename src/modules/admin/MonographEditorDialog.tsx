@@ -19,10 +19,7 @@ import {
 } from '@/src/data/permittedTextbooks';
 import { createEmptyMonographTemplate } from '@/src/data/templates';
 import { saveDrugMonograph } from '@/src/lib/clinicalRepository';
-import {
-  auditMonographGovernance,
-  SAFETY_CRITICAL_CATEGORY_LABELS,
-} from '@/src/lib/completenessAudit';
+import { auditMonographGovernance } from '@/src/lib/completenessAudit';
 import { canPublishMonograph, resolveCitationSourceType, toSlug } from '@/src/lib/validation';
 import {
   MONOGRAPH_STATEMENT_FIELDS,
@@ -226,6 +223,24 @@ function makeStatement(): ClinicalStatement {
   };
 }
 
+function buildClinicalContentSignature(
+  m: Omit<DrugMonograph, 'updatedByUid' | 'createdAt' | 'updatedAt'> | DrugMonograph
+): string {
+  const payload: Record<string, unknown> = {
+    genericName: m.genericName,
+    drugClass: m.drugClass,
+    subClass: m.subClass || '',
+    formulations: m.formulations || [],
+    halfLifeHoursNumeric: m.halfLifeHoursNumeric ?? null,
+    receptorActivity: m.receptorActivity || [],
+    cypProfile: m.cypProfile || [],
+  };
+  for (const field of MONOGRAPH_STATEMENT_FIELDS) {
+    payload[field.key] = m[field.key] || [];
+  }
+  return JSON.stringify(payload);
+}
+
 export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
   open,
   onOpenChange,
@@ -275,7 +290,9 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
   );
 
   const missingIssues = governanceAudit.citationCompleteness.issues;
-  const missingSafetyKey = governanceAudit.contentCompleteness.missingSafetyCritical
+  const unacknowledgedSafetyCount =
+    governanceAudit.contentCompleteness.unacknowledgedMissingSafetyCritical.length;
+  const missingSafetyKey = governanceAudit.contentCompleteness.unacknowledgedMissingSafetyCritical
     .map((f) => f.key)
     .join(',');
 
@@ -288,9 +305,31 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
     [draftWithFormulations]
   );
 
+  const initialClinicalSignature = useMemo(
+    () => (initialMonograph ? buildClinicalContentSignature(initialMonograph) : ''),
+    [initialMonograph]
+  );
+
+  const hasClinicalContentChanges = useMemo(
+    () =>
+      Boolean(
+        initialMonograph &&
+          buildClinicalContentSignature(draftWithFormulations) !== initialClinicalSignature
+      ),
+    [initialMonograph, draftWithFormulations, initialClinicalSignature]
+  );
+
+  const requiresReReviewOnClinicalEdit = Boolean(
+    initialMonograph &&
+      (initialMonograph.status === 'published' || initialMonograph.status === 'verified') &&
+      hasClinicalContentChanges &&
+      (draft.status === 'published' || draft.status === 'verified')
+  );
+
   const requiresSafetyAcknowledgement =
+    !requiresReReviewOnClinicalEdit &&
     draft.status === 'published' &&
-    governanceAudit.contentCompleteness.missingSafetyCritical.length > 0;
+    unacknowledgedSafetyCount > 0;
 
   const updateFieldStatements = (
     key: MonographStatementFieldKey,
@@ -317,7 +356,7 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
     }
     if (requiresSafetyAcknowledgement && !safetyAcknowledged) {
       setErrorMsg(
-        `Explicit reviewer acknowledgement is required for the ${governanceAudit.contentCompleteness.missingSafetyCritical.length} missing safety-critical field(s) before publishing.`
+        `Explicit reviewer acknowledgement is required for the ${unacknowledgedSafetyCount} unacknowledged missing safety-critical field(s) before publishing.`
       );
       return;
     }
@@ -326,13 +365,18 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
     try {
       const slug = draft.slug.trim() || toSlug(draft.genericName);
       const id = draft.id.trim() || slug;
-      const missingSafetyLabels = governanceAudit.contentCompleteness.missingSafetyCritical
-        .map((f) => f.label)
-        .join(', ');
-      const acknowledgementNote = requiresSafetyAcknowledgement
-        ? `Explicit reviewer acknowledgement (${draft.reviewerName || 'Clinical Reviewer'}) of ${governanceAudit.contentCompleteness.missingSafetyCritical.length} missing safety-critical field(s): ${missingSafetyLabels}.`
+      const unacknowledgedSafetyLabels =
+        governanceAudit.contentCompleteness.unacknowledgedMissingSafetyCritical
+          .map((f) => f.label)
+          .join(', ');
+      const targetStatus: ContentStatus = requiresReReviewOnClinicalEdit ? 'pending_review' : draft.status;
+      const reReviewNote = requiresReReviewOnClinicalEdit
+        ? 'Clinical content edited — automatically transitioned to pending_review for verification.'
         : '';
-      const combinedChangeSummary = [changeSummary.trim(), acknowledgementNote]
+      const acknowledgementNote = requiresSafetyAcknowledgement
+        ? `Explicit reviewer acknowledgement (${draft.reviewerName || 'Clinical Reviewer'}) of ${unacknowledgedSafetyCount} missing safety-critical field(s): ${unacknowledgedSafetyLabels}.`
+        : '';
+      const combinedChangeSummary = [changeSummary.trim(), reReviewNote, acknowledgementNote]
         .filter(Boolean)
         .join(' ');
 
@@ -342,10 +386,12 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
           id,
           slug,
           formulations: parsedFormulations,
-          verificationStatus: draft.status,
+          status: targetStatus,
+          verificationStatus: targetStatus,
         },
         {
           isNew: !initialMonograph,
+          action: requiresReReviewOnClinicalEdit ? 'status_changed' : undefined,
           previousStatus: initialMonograph?.status,
           changeSummary: combinedChangeSummary || undefined,
         }
@@ -377,6 +423,18 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
         {errorMsg && (
           <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
             {errorMsg}
+          </div>
+        )}
+
+        {requiresReReviewOnClinicalEdit && (
+          <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-50/50 px-3.5 py-2.5 text-xs text-amber-900 dark:bg-amber-950/25 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+            <span>
+              <strong>Re-review trigger active:</strong> Clinical content was modified on a{' '}
+              <span className="font-mono">{initialMonograph?.status}</span> monograph. Saving will
+              automatically transition status to <span className="font-mono">pending_review</span>{' '}
+              for clinical re-verification prior to public release.
+            </span>
           </div>
         )}
 
@@ -984,7 +1042,7 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
               <p className="font-semibold text-foreground">
                 Publishing Gate Status:{' '}
                 {publishCheck.allowed && governanceAudit.schemaValidity.valid
-                  ? governanceAudit.contentCompleteness.missingSafetyCritical.length > 0
+                  ? unacknowledgedSafetyCount > 0
                     ? 'Reviewer Safety-Critical Acknowledgement Required'
                     : 'Ready to Publish'
                   : 'Blocked'}
@@ -1052,14 +1110,12 @@ export const MonographEditorDialog: React.FC<MonographEditorDialogProps> = ({
                 </strong>{' '}
                 I acknowledge that{' '}
                 <strong>
-                  {governanceAudit.contentCompleteness.missingSafetyCritical.length} safety-critical{' '}
-                  {governanceAudit.contentCompleteness.missingSafetyCritical.length === 1
-                    ? 'field is'
-                    : 'fields are'}
+                  {unacknowledgedSafetyCount} unacknowledged safety-critical{' '}
+                  {unacknowledgedSafetyCount === 1 ? 'field is' : 'fields are'}
                 </strong>{' '}
                 currently empty (
-                {governanceAudit.contentCompleteness.missingSafetyCategories
-                  .map((c) => SAFETY_CRITICAL_CATEGORY_LABELS[c])
+                {governanceAudit.contentCompleteness.unacknowledgedMissingSafetyCritical
+                  .map((f) => f.label)
                   .join(', ')}
                 ) and will display &ldquo;{NO_REFERENCED_DATA_MESSAGE}&rdquo; upon publication.
               </span>

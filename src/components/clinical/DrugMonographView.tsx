@@ -17,10 +17,12 @@ import {
 import { Button } from '@/src/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { useClinical } from '@/src/context/ClinicalContext';
+import { resolveDrugClassification } from '@/src/data/classificationRegistry';
 import {
   NO_REFERENCED_DATA_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
+import { normalizeReceptorTarget, TARGET_TYPE_LABELS } from '@/src/data/receptorRegistry';
 import {
   formatCypRole,
   formatCypStrength,
@@ -67,7 +69,11 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
     const reasonText =
       ack.reason === 'unsupported_in_sources'
         ? 'Unsupported in available approved sources'
-        : 'Not applicable to this agent';
+        : ack.reason === 'individualized_concentration_guided'
+          ? 'Concentration-guided / individualized dosing (no fixed numeric maximum applicable)'
+          : ack.reason === 'non_cyp_metabolism'
+            ? 'Non-CYP-mediated metabolism (no CYP450 substrate/inhibitor/inducer rows applicable)'
+            : 'Not applicable to this agent';
     return (
       <p className="text-xs text-muted-foreground">
         Reviewer acknowledgement ({ack.acknowledgedBy}, {ack.acknowledgedAt}): {reasonText}
@@ -134,24 +140,33 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
       </div>
 
       {/* Monograph identity header */}
-      <div className="rounded-lg border border-border bg-card p-6">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span>{drug.drugClass}</span>
-          {drug.subClass && (
-            <>
+      {(() => {
+        const resolvedClass = resolveDrugClassification(drug);
+        return (
+          <div className="rounded-lg border border-border bg-card p-6">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{resolvedClass.primaryClass}</span>
+              {resolvedClass.pharmacologicalSubclass && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{resolvedClass.pharmacologicalSubclass}</span>
+                </>
+              )}
+              {resolvedClass.isFragmentedRawClass && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Source class: {resolvedClass.rawDrugClass}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
-              <span>{drug.subClass}</span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <StatusText status={drug.verificationStatus} />
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">v{drug.version}</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Last reviewed: {drug.lastReviewedDate || PENDING_REFERENCE_MESSAGE}
-          </span>
-        </div>
+              <StatusText status={drug.verificationStatus} />
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">v{drug.version}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Last reviewed: {drug.lastReviewedDate || PENDING_REFERENCE_MESSAGE}
+              </span>
+            </div>
 
         <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
           {drug.genericName}
@@ -182,6 +197,8 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
           </div>
         </div>
       </div>
+        );
+      })()}
 
       {/* Structured 36-field clinical tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -224,7 +241,8 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-border bg-muted/50 text-muted-foreground">
                     <tr>
-                      <th className="px-3.5 py-2.5 font-medium">Receptor</th>
+                      <th className="px-3.5 py-2.5 font-medium">Target</th>
+                      <th className="px-3.5 py-2.5 font-medium">Type</th>
                       <th className="px-3.5 py-2.5 font-medium">Action</th>
                       <th className="px-3.5 py-2.5 font-medium">Textbook Affinity Summary</th>
                       <th className="px-3.5 py-2.5 font-medium">Clinical Correlate</th>
@@ -232,25 +250,36 @@ export const DrugMonographView: React.FC<DrugMonographViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {drug.receptorActivity.map((r) => (
-                      <tr key={r.id} className="hover:bg-muted/30">
-                        <td className="px-3.5 py-2.5 font-mono font-medium text-foreground">
-                          {r.receptor}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-foreground">
-                          {formatReceptorAction(r.action)}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-foreground">
-                          {r.affinitySummary || NO_REFERENCED_DATA_MESSAGE}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-muted-foreground">
-                          {r.clinicalCorrelate || '—'}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                          {r.references?.length || 0}
-                        </td>
-                      </tr>
-                    ))}
+                    {drug.receptorActivity.map((r) => {
+                      const norm = normalizeReceptorTarget(r.receptor);
+                      return (
+                        <tr key={r.id} className="hover:bg-muted/30">
+                          <td className="px-3.5 py-2.5 font-mono font-medium text-foreground">
+                            <div>{norm.canonicalName}</div>
+                            {(norm.wasNormalized || norm.subtypeDetail) && (
+                              <div className="font-sans text-[11px] font-normal text-muted-foreground">
+                                Source: {r.receptor}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-muted-foreground whitespace-nowrap">
+                            {TARGET_TYPE_LABELS[r.targetType || norm.targetType]}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-foreground">
+                            {formatReceptorAction(r.action)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-foreground">
+                            {r.affinitySummary || NO_REFERENCED_DATA_MESSAGE}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-muted-foreground">
+                            {r.clinicalCorrelate || '—'}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-muted-foreground">
+                            {r.references?.length || 0}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileJson, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileArchive,
+  FileJson,
+  Layers,
+  Loader2,
+  Send,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { Button } from '@/src/components/ui/button';
 import { Switch } from '@/src/components/ui/switch';
 import { Textarea } from '@/src/components/ui/textarea';
@@ -8,10 +19,13 @@ import {
   createEmptyClinicalEntryTemplate,
   createEmptyMonographTemplate,
 } from '@/src/data/templates';
-import { saveClinicalEntry, saveDrugMonograph } from '@/src/lib/clinicalRepository';
+import {
+  executeBulkImportBundleBatch,
+  type BulkActionKind,
+  type ImportBatchSummary,
+} from '@/src/lib/bulkGovernance';
 import { auditMonographCompleteness } from '@/src/lib/completenessAudit';
 import {
-  bulkBundleSchema,
   clinicalEntryImportSchema,
   detectDrugDuplicates,
   detectEntryDuplicates,
@@ -28,7 +42,14 @@ import type { ClinicalEntry, DrugMonograph } from '@/src/types/clinical';
 interface AdminImportExportPanelProps {
   existingDrugs: DrugMonograph[];
   existingEntries: ClinicalEntry[];
+  isAdmin?: boolean;
+  reviewerName?: string;
+  activeImportBatch?: ImportBatchSummary | null;
   onImported: () => Promise<void>;
+  onBatchCommitted?: (summary: ImportBatchSummary) => void;
+  onReviewImportedBatch?: (batch: ImportBatchSummary) => void;
+  onSelectImportedBatch?: (batch: ImportBatchSummary) => void;
+  onBulkActionImportedBatch?: (batch: ImportBatchSummary, action: BulkActionKind) => void;
 }
 
 interface ValidationPreview {
@@ -55,14 +76,53 @@ function downloadJson(filename: string, data: unknown) {
 export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
   existingDrugs,
   existingEntries,
+  isAdmin = true,
+  reviewerName = 'Dr. Krupang Darji',
+  activeImportBatch = null,
   onImported,
+  onBatchCommitted,
+  onReviewImportedBatch,
+  onSelectImportedBatch,
+  onBulkActionImportedBatch,
 }) => {
   const [rawJson, setRawJson] = useState('');
   const [forceDraftOnImport, setForceDraftOnImport] = useState(true);
   const [overwriteDuplicates, setOverwriteDuplicates] = useState(false);
   const [preview, setPreview] = useState<ValidationPreview | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ pct: number; label: string } | null>(null);
   const [importResult, setImportResult] = useState<string | null>(null);
+  const [localBatchSummary, setLocalBatchSummary] = useState<ImportBatchSummary | null>(null);
+  const [downloadingPhase4Zip, setDownloadingPhase4Zip] = useState(false);
+  const [zipDownloadError, setZipDownloadError] = useState<string | null>(null);
+
+  const displayedBatch = activeImportBatch || localBatchSummary;
+
+  const handleDownloadPhase4Zip = async () => {
+    setDownloadingPhase4Zip(true);
+    setZipDownloadError(null);
+    try {
+      const response = await fetch('/PsychRx-Phase4-Schema-Export.zip');
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'PsychRx-Phase4-Schema-Export.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setZipDownloadError(
+        `Unable to download archive: ${err instanceof Error ? err.message : 'Download error'}`
+      );
+    } finally {
+      setDownloadingPhase4Zip(false);
+    }
+  };
 
   const validateRawJson = (input: string) => {
     setImportResult(null);
@@ -95,6 +155,20 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
     // Support 3 import shapes: (1) bulk bundle, (2) array of monographs, (3) single monograph or clinical entry
     if (Array.isArray(parsed)) {
       parsed.forEach((item, idx) => {
+        if (typeof item === 'object' && item !== null && 'moduleType' in item) {
+          const res = clinicalEntryImportSchema.safeParse(item);
+          if (res.success) {
+            parsedEntries.push({
+              ...res.data,
+              id: res.data.id || `${res.data.moduleType}-${toSlug(res.data.title)}`,
+            });
+          } else {
+            errors.push(
+              `Entry [${idx}]: ${res.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+            );
+          }
+          return;
+        }
         const res = drugMonographImportSchema.safeParse(item);
         if (res.success) {
           const slug = res.data.slug || toSlug(res.data.genericName);
@@ -108,23 +182,38 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
     } else if (typeof parsed === 'object' && parsed !== null) {
       const obj = parsed as Record<string, unknown>;
       if ('drugs' in obj || 'clinicalEntries' in obj) {
-        const res = bulkBundleSchema.safeParse(obj);
-        if (res.success) {
-          for (const d of res.data.drugs) {
-            const slug = d.slug || toSlug(d.genericName);
-            parsedDrugs.push({ ...d, id: d.id || slug, slug });
-          }
-          for (const e of res.data.clinicalEntries) {
-            parsedEntries.push({
-              ...e,
-              id: e.id || `${e.moduleType}-${toSlug(e.title)}`,
-            });
-          }
-        } else {
-          errors.push(
-            ...res.error.issues.map((i) => `${i.path.join('.') || 'bundle'}: ${i.message}`)
-          );
+        const rawDrugs = Array.isArray(obj.drugs) ? obj.drugs : [];
+        const rawEntries = Array.isArray(obj.clinicalEntries) ? obj.clinicalEntries : [];
+        if ('drugs' in obj && !Array.isArray(obj.drugs)) {
+          errors.push('bundle.drugs must be an array.');
         }
+        if ('clinicalEntries' in obj && !Array.isArray(obj.clinicalEntries)) {
+          errors.push('bundle.clinicalEntries must be an array.');
+        }
+        rawDrugs.forEach((d, idx) => {
+          const res = drugMonographImportSchema.safeParse(d);
+          if (res.success) {
+            const slug = res.data.slug || toSlug(res.data.genericName);
+            parsedDrugs.push({ ...res.data, id: res.data.id || slug, slug });
+          } else {
+            errors.push(
+              `drugs[${idx}]: ${res.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+            );
+          }
+        });
+        rawEntries.forEach((e, idx) => {
+          const res = clinicalEntryImportSchema.safeParse(e);
+          if (res.success) {
+            parsedEntries.push({
+              ...res.data,
+              id: res.data.id || `${res.data.moduleType}-${toSlug(res.data.title)}`,
+            });
+          } else {
+            errors.push(
+              `clinicalEntries[${idx}]: ${res.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+            );
+          }
+        });
       } else if ('moduleType' in obj) {
         const res = clinicalEntryImportSchema.safeParse(obj);
         if (res.success) {
@@ -158,8 +247,9 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
       missingRefSamples.push(...detectEntryMissingReferences({ ...e, updatedByUid: 'import' }));
     }
 
+    // Valid records can be committed individually when at least one record passes schema validation
     setPreview({
-      valid: errors.length === 0 && (parsedDrugs.length > 0 || parsedEntries.length > 0),
+      valid: parsedDrugs.length > 0 || parsedEntries.length > 0,
       errors,
       parsedDrugs,
       parsedEntries,
@@ -181,75 +271,29 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
   const handleCommitImport = async () => {
     if (!preview || !preview.valid) return;
     setImporting(true);
+    setImportProgress({ pct: 0, label: 'Preparing bounded Firestore batches...' });
     setImportResult(null);
 
     try {
-      const existingSlugs = new Set(existingDrugs.map((d) => d.slug.toLowerCase()));
-      const existingEntryIds = new Set(existingEntries.map((e) => e.id.toLowerCase()));
-      const existingEntryKeys = new Set(
-        existingEntries.map((e) => `${e.moduleType}::${e.title.trim().toLowerCase()}`)
-      );
-      const seenBatchDrugSlugs = new Set<string>();
-      const seenBatchEntryKeys = new Set<string>();
+      const summary = await executeBulkImportBundleBatch({
+        parsedDrugs: preview.parsedDrugs,
+        parsedEntries: preview.parsedEntries,
+        existingDrugs,
+        existingEntries,
+        forceDraftOnImport,
+        overwriteDuplicates,
+        isAdmin,
+        reviewerFallbackName: reviewerName,
+        validationFailuresCount: preview.errors.length,
+        validationFailureMessages: preview.errors.slice(0, 25),
+        onProgress: (pct, label) => setImportProgress({ pct, label }),
+      });
 
-      let drugsImported = 0;
-      let drugsSkipped = 0;
-      let entriesImported = 0;
-      let entriesSkipped = 0;
-
-      for (const drug of preview.parsedDrugs) {
-        const slugLower = drug.slug.toLowerCase();
-        const isDbDup = existingSlugs.has(slugLower);
-        const isBatchDup = seenBatchDrugSlugs.has(slugLower);
-        if ((isDbDup || isBatchDup) && !overwriteDuplicates) {
-          drugsSkipped++;
-          continue;
-        }
-        seenBatchDrugSlugs.add(slugLower);
-        const safeStatus = forceDraftOnImport ? 'draft' : drug.status === 'published' ? 'pending_review' : drug.status;
-        await saveDrugMonograph(
-          {
-            ...drug,
-            status: safeStatus,
-            verificationStatus: safeStatus,
-          },
-          {
-            isNew: !isDbDup,
-            action: 'imported',
-            changeSummary: `Imported via JSON studio (${safeStatus})`,
-          }
-        );
-        drugsImported++;
-      }
-
-      for (const entry of preview.parsedEntries) {
-        const idLower = entry.id.toLowerCase();
-        const compositeKey = `${entry.moduleType}::${entry.title.trim().toLowerCase()}`;
-        const isDbDup = existingEntryIds.has(idLower) || existingEntryKeys.has(compositeKey);
-        const isBatchDup = seenBatchEntryKeys.has(idLower) || seenBatchEntryKeys.has(compositeKey);
-        if ((isDbDup || isBatchDup) && !overwriteDuplicates) {
-          entriesSkipped++;
-          continue;
-        }
-        seenBatchEntryKeys.add(idLower);
-        seenBatchEntryKeys.add(compositeKey);
-        const safeStatus = forceDraftOnImport ? 'draft' : entry.status === 'published' ? 'pending_review' : entry.status;
-        await saveClinicalEntry(
-          {
-            ...entry,
-            status: safeStatus,
-          },
-          {
-            action: 'imported',
-            changeSummary: `Imported ${entry.moduleType} via JSON studio`,
-          }
-        );
-        entriesImported++;
-      }
-
+      setLocalBatchSummary(summary);
+      onBatchCommitted?.(summary);
       await onImported();
       setImportResult(
-        `Import complete: ${drugsImported} monograph(s) saved (${drugsSkipped} duplicate(s) skipped), ${entriesImported} modular entry(s) saved (${entriesSkipped} duplicate(s) skipped).`
+        `Batch ${summary.batchId} complete: ${summary.totalImported} record(s) saved (${summary.newlyCreatedCount} created, ${summary.updatedCount} updated, ${summary.skippedDuplicatesCount} duplicates skipped, ${summary.validationFailuresCount} validation failure(s)). All imported items remain Draft / awaiting review.`
       );
       setRawJson('');
       setPreview(null);
@@ -259,6 +303,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
       );
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -288,6 +333,133 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Bulk Import Review Queue Summary Card */}
+      {displayedBatch && (
+        <div className="rounded-lg border border-teal-700/35 bg-card p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                <h3 className="font-display text-base font-semibold text-foreground">
+                  Bulk Import Review Queue
+                </h3>
+                <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  {displayedBatch.batchId}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Imported records default to Draft and are never auto-verified. Review, select, or
+                verify this batch below before clinical publication.
+              </p>
+            </div>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {new Date(displayedBatch.importedAt).toLocaleString()}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+            <div className="rounded-md border border-border bg-muted/30 p-3">
+              <p className="text-[11px] text-muted-foreground">Total Imported</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {displayedBatch.totalImported}
+              </p>
+            </div>
+            <div className="rounded-md border border-teal-600/35 bg-teal-50/40 p-3 dark:bg-teal-950/20">
+              <p className="text-[11px] text-teal-800 dark:text-teal-300">Newly Created</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-teal-700 dark:text-teal-400">
+                {displayedBatch.newlyCreatedCount}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-muted/30 p-3">
+              <p className="text-[11px] text-muted-foreground">Updated</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {displayedBatch.updatedCount}
+              </p>
+            </div>
+            <div className="rounded-md border border-amber-500/35 bg-amber-50/40 p-3 dark:bg-amber-950/20">
+              <p className="text-[11px] text-amber-800 dark:text-amber-300">Validation Failures</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                {displayedBatch.validationFailuresCount}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-muted/30 p-3">
+              <p className="text-[11px] text-muted-foreground">Awaiting Review</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {displayedBatch.awaitingReviewCount}
+              </p>
+            </div>
+            <div className="rounded-md border border-red-500/35 bg-red-50/40 p-3 dark:bg-red-950/20">
+              <p className="text-[11px] text-red-800 dark:text-red-300">Safety Warnings</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-red-700 dark:text-red-400">
+                {displayedBatch.safetyCriticalWarningsCount}
+              </p>
+            </div>
+          </div>
+
+          {displayedBatch.validationFailureMessages.length > 0 && (
+            <div className="rounded border border-amber-500/35 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/20">
+              <p className="font-semibold text-amber-800 dark:text-amber-300">
+                Excluded Validation Failures ({displayedBatch.validationFailuresCount})
+              </p>
+              <ul className="mt-1 list-disc pl-4 text-muted-foreground space-y-0.5">
+                {displayedBatch.validationFailureMessages.slice(0, 6).map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {onReviewImportedBatch && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onReviewImportedBatch(displayedBatch)}
+              >
+                Review Imported Batch
+              </Button>
+            )}
+            {onSelectImportedBatch && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onSelectImportedBatch(displayedBatch)}
+              >
+                Select Imported Batch
+              </Button>
+            )}
+            {onBulkActionImportedBatch && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onBulkActionImportedBatch(displayedBatch, 'verify')}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                  Verify Selected
+                </Button>
+                <Button
+                  variant="accent"
+                  size="sm"
+                  onClick={() => onBulkActionImportedBatch(displayedBatch, 'publish')}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Publish Verified Batch
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => onBulkActionImportedBatch(displayedBatch, 'verify_and_publish')}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Verify &amp; Publish Selected
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Templates & Export Row */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-border bg-card p-5 space-y-3">
@@ -337,7 +509,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
 
         <div className="rounded-lg border border-border bg-card p-5 space-y-3">
           <h3 className="font-display text-sm font-semibold text-foreground">
-            Export & GitHub Repository Hygiene
+            Export &amp; GitHub Repository Hygiene
           </h3>
           <p className="text-xs text-muted-foreground leading-relaxed">
             Keep copyrighted textbook PDFs and unpublished clinical drafts outside public GitHub
@@ -357,16 +529,47 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
         </div>
       </div>
 
+      {/* Phase 4 Schema Export Bundle */}
+      <div className="rounded-lg border border-border bg-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <FileArchive className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <h3 className="font-display text-sm font-semibold text-foreground">
+                Phase 4 Clinical Protocol JSON Schema Export
+              </h3>
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Download <span className="font-mono text-foreground">PsychRx-Phase4-Schema-Export.zip</span>{' '}
+              containing all 7 production-compatible schema files: JSON Schema, TypeScript
+              interfaces, 12 Draft placeholder templates, permitted reference registry, 81-medication
+              slug registry, validation rules, and bulk import example bundle.
+            </p>
+          </div>
+
+          <Button
+            variant="accent"
+            size="sm"
+            disabled={downloadingPhase4Zip}
+            onClick={() => void handleDownloadPhase4Zip()}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {downloadingPhase4Zip ? 'Preparing ZIP...' : 'Download Phase 4 Schema Export'}
+          </Button>
+        </div>
+        {zipDownloadError && <p className="text-xs text-destructive">{zipDownloadError}</p>}
+      </div>
+
       {/* JSON Importer */}
       <div className="rounded-lg border border-border bg-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-base font-semibold text-foreground">
-              Individual & Bulk JSON Importer
+              Individual &amp; Bulk JSON Importer
             </h3>
             <p className="text-xs text-muted-foreground">
-              Validates Zod schema compliance, detects duplicates, and flags missing textbook
-              references before writing to Firestore.
+              Validates Zod schema compliance, detects duplicates, flags missing textbook
+              references, and commits in bounded Firestore batches.
             </p>
           </div>
 
@@ -410,12 +613,21 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
           <div className="space-y-3 rounded-md border border-border bg-muted/40 p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold">
-                {preview.valid ? (
+                {preview.valid && preview.errors.length === 0 ? (
                   <>
                     <CheckCircle2 className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                     <span className="text-foreground">
                       Schema Valid — {preview.parsedDrugs.length} Monograph(s),{' '}
                       {preview.parsedEntries.length} Modular Entry(s)
+                    </span>
+                  </>
+                ) : preview.valid ? (
+                  <>
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    <span className="text-foreground">
+                      Partial Bundle Valid — {preview.parsedDrugs.length} Monograph(s),{' '}
+                      {preview.parsedEntries.length} Entry(s) valid · {preview.errors.length}{' '}
+                      invalid item(s) excluded
                     </span>
                   </>
                 ) : (
@@ -518,6 +730,24 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
           </div>
         )}
 
+        {importProgress && (
+          <div className="space-y-1.5 rounded-md border border-border bg-muted/40 p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 font-medium text-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-700 dark:text-teal-400" />
+                {importProgress.label}
+              </span>
+              <span className="font-mono font-semibold tabular-nums">{importProgress.pct}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full bg-teal-600 transition-all duration-200 dark:bg-teal-400"
+                style={{ width: `${importProgress.pct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {importResult && (
           <div className="rounded-md border border-teal-600/30 bg-teal-50/50 px-4 py-2.5 text-xs text-foreground dark:bg-teal-950/20">
             {importResult}
@@ -528,6 +758,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
           <Button
             variant="outline"
             size="sm"
+            disabled={importing}
             onClick={() => {
               setRawJson('');
               setPreview(null);
@@ -542,7 +773,7 @@ export const AdminImportExportPanel: React.FC<AdminImportExportPanelProps> = ({
             disabled={!preview?.valid || importing}
             onClick={() => void handleCommitImport()}
           >
-            {importing ? 'Importing to Firestore...' : 'Commit Validated Import'}
+            {importing ? 'Importing Batches to Firestore...' : 'Commit Validated Import'}
           </Button>
         </div>
       </div>

@@ -66,6 +66,39 @@ export const SeverityLabel: React.FC<{ severity?: ClinicalSeverity }> = ({ sever
   );
 };
 
+export const VerificationBadge: React.FC<{
+  state: 'clinically_verified' | 'published_pending_signoff' | 'unverified';
+  label: string;
+  authorityLabel?: string;
+}> = ({ state, label, authorityLabel }) => {
+  const colorClass =
+    state === 'clinically_verified'
+      ? 'text-emerald-700 dark:text-emerald-400 border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20'
+      : state === 'published_pending_signoff'
+        ? 'text-amber-800 dark:text-amber-300 border-amber-500/30 bg-amber-50/40 dark:bg-amber-950/20'
+        : 'text-slate-600 dark:text-slate-400 border-border bg-muted/40';
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+      <span className={cn('inline-flex items-center rounded border px-1.5 py-0.5 font-medium', colorClass)}>
+        {label}
+      </span>
+      {authorityLabel && authorityLabel !== 'Unreferenced' && (
+        <span className="font-mono text-muted-foreground">{authorityLabel}</span>
+      )}
+    </span>
+  );
+};
+
+export function triggerTextDownload(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export const ClinicalEmptyState: React.FC<{
   title: string;
   description?: string;
