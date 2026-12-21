@@ -104,7 +104,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 240 },
         "shortCode": { "type": "string", "maxLength": 40 },
-        "sourceType": { "type": "string", "enum": ["textbook", "regulatory_product_information"] },
+        "sourceType": { "type": "string", "enum": ["textbook", "regulatory_product_information", "clinical_guideline"] },
         "authorsOrEditors": { "type": "string", "maxLength": 240 },
         "edition": { "type": "string", "maxLength": 60 },
         "publicationYear": { "type": "string", "maxLength": 20 },

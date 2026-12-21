@@ -2,7 +2,10 @@ export type ContentStatus = 'draft' | 'pending_review' | 'verified' | 'published
 
 export type ClinicalSeverity = 'standard' | 'caution' | 'high_risk' | 'contraindicated';
 
-export type ReferenceSourceType = 'textbook' | 'regulatory_product_information';
+export type ReferenceSourceType =
+  | 'textbook'
+  | 'regulatory_product_information'
+  | 'clinical_guideline';
 
 export type UnsupportedSectionReason =
   | 'unsupported_in_sources'

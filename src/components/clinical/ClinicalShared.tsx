@@ -14,6 +14,7 @@ import {
   CLINICAL_DISCLAIMER,
   EMPTY_STATE_MESSAGE,
   NO_REFERENCED_DATA_MESSAGE,
+  PENDING_GUIDELINE_REFERENCE_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
   PENDING_REGULATORY_REFERENCE_MESSAGE,
 } from '@/src/data/permittedTextbooks';
@@ -183,7 +184,9 @@ export const ClinicalDisclaimerBanner: React.FC<{ compact?: boolean }> = ({ comp
 };
 
 export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation }) => {
-  const isRegulatory = resolveCitationSourceType(citation) === 'regulatory_product_information';
+  const sourceType = resolveCitationSourceType(citation);
+  const isRegulatory = sourceType === 'regulatory_product_information';
+  const isGuideline = sourceType === 'clinical_guideline';
   const hasValidUrl = isValidOfficialSourceUrl(citation.officialSourceUrl);
 
   const parts = isRegulatory
@@ -194,14 +197,22 @@ export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation
         citation.section && `Sec. ${citation.section}`,
         citation.chapter && `Ch. ${citation.chapter}`,
       ].filter(Boolean)
-    : [
-        citation.authorOrEditor && citation.authorOrEditor,
-        citation.edition && `Ed. ${citation.edition}`,
-        citation.publicationYear && citation.publicationYear,
-        citation.chapter && `Ch. ${citation.chapter}`,
-        citation.section && `Sec. ${citation.section}`,
-        citation.pageNumber && `p. ${citation.pageNumber}`,
-      ].filter(Boolean);
+    : isGuideline
+      ? [
+          citation.publisher && citation.publisher,
+          citation.edition && citation.edition,
+          citation.publicationYear && citation.publicationYear,
+          citation.section && `Sec. ${citation.section}`,
+          citation.pageNumber && `pp. ${citation.pageNumber}`,
+        ].filter(Boolean)
+      : [
+          citation.authorOrEditor && citation.authorOrEditor,
+          citation.edition && `Ed. ${citation.edition}`,
+          citation.publicationYear && citation.publicationYear,
+          citation.chapter && `Ch. ${citation.chapter}`,
+          citation.section && `Sec. ${citation.section}`,
+          citation.pageNumber && `p. ${citation.pageNumber}`,
+        ].filter(Boolean);
 
   return (
     <div className="border-t border-border/70 py-2 first:border-t-0">
@@ -211,6 +222,11 @@ export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation
           {isRegulatory && (
             <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">
               Regulatory product information
+            </span>
+          )}
+          {isGuideline && (
+            <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">
+              Clinical guideline
             </span>
           )}
         </div>
@@ -224,7 +240,9 @@ export const CitationRow: React.FC<{ citation: TextbookCitation }> = ({ citation
           ? parts.join(' · ')
           : isRegulatory
             ? PENDING_REGULATORY_REFERENCE_MESSAGE
-            : PENDING_REFERENCE_MESSAGE}
+            : isGuideline
+              ? PENDING_GUIDELINE_REFERENCE_MESSAGE
+              : PENDING_REFERENCE_MESSAGE}
       </p>
       {hasValidUrl && citation.officialSourceUrl && (
         <p className="mt-0.5 text-xs">

@@ -32,10 +32,17 @@ import {
 import {
   auditCitationCompleteness,
   bulkBundleSchema,
+  canPublishClinicalEntry,
   canPublishMonograph,
+  clinicalEntryImportSchema,
+  detectEntryMissingReferences,
   detectMissingReferences,
   drugMonographImportSchema,
+  getCitationValidationDetails,
+  getClinicalEntryBlockReasons,
+  getClinicalEntryCitationStats,
   isConcentrationGuidedDosingAgent,
+  resolveCitationSourceType,
   textbookCitationSchema,
   toSlug,
 } from './src/lib/validation';
@@ -46,11 +53,13 @@ import { resolveDrugClassification } from './src/data/classificationRegistry';
 import { normalizeReceptorTarget } from './src/data/receptorRegistry';
 import {
   applyBatchCitationVerificationToDrug,
+  applyExplicitCitationVerificationToEntry,
   buildCitationGovernanceQueue,
   buildCypQualityReviewQueue,
   buildInteractionSeverityQueue,
   buildSafetyCriticalReviewQueue,
   buildUnspecifiedReceptorQueue,
+  listClinicalEntryCitations,
 } from './src/lib/clinicalReviewQueues';
 import {
   applyStandardizationToDrug,
@@ -1666,6 +1675,441 @@ async function runVerification() {
     'Large 260-record import must partition safely into bounded Firestore batches (<= 15 records/30 writes each)'
   );
   results.push('PASS [44] Large 260-record chunked batch partition verified');
+
+  // Scenario 45: Four exact IPS 2026 Indian Journal of Psychiatry guidelines registered cleanly
+  const ipsExpected = [
+    {
+      title:
+        'Clinical practice guidelines for management of schizophrenia in India: A comprehensive overview',
+      doiUrl: 'https://doi.org/10.4103/indianjpsychiatry_1341_25',
+    },
+    {
+      title: 'Clinical practice guidelines for the management of bipolar disorder: 2025 update',
+      doiUrl: 'https://doi.org/10.4103/indianjpsychiatry_1186_25',
+    },
+    {
+      title: 'Clinical practice guideline for assessment and management of depression in India',
+      doiUrl: 'https://doi.org/10.4103/indianjpsychiatry_1321_25',
+    },
+    {
+      title: 'Clinical practice guidelines for obsessive-compulsive disorder: 2025 update',
+      doiUrl: 'https://doi.org/10.4103/indianjpsychiatry_1259_25',
+    },
+  ];
+  for (const exp of ipsExpected) {
+    const matched = findPermittedSource(exp.title);
+    assert(
+      Boolean(
+        matched &&
+          matched.sourceType === 'clinical_guideline' &&
+          matched.publisher === 'Indian Journal of Psychiatry' &&
+          matched.edition === 'Vol. 68, Issue 1' &&
+          matched.publicationYear === '2026' &&
+          matched.officialSourceUrl === exp.doiUrl &&
+          matched.permitted === true
+      ),
+      `IPS 2026 guideline "${exp.title}" must be registered with exact title, Vol. 68 Issue 1, 2026, and DOI URL`
+    );
+  }
+  assert(
+    rulesText.includes("'clinical_guideline'"),
+    'firestore.rules must permit clinical_guideline sourceType'
+  );
+  results.push('PASS [45] All 4 exact IPS 2026 clinical guideline titles & DOIs registered and allowed in firestore.rules');
+
+  // Scenario 46: Source type inference when omitted + unverified draft default + strict field validation
+  const ipsOmittedTypeRef = textbookCitationSchema.parse({
+    id: 'ips-ref-omitted-type',
+    textbookTitle:
+      'Clinical practice guideline for assessment and management of depression in India',
+    edition: 'Vol. 68, Issue 1',
+    publicationYear: '2026',
+    section: 'Pharmacotherapy of acute depressive episode',
+    pageNumber: 'S45-S78',
+    officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1321_25',
+  });
+  assert(
+    ipsOmittedTypeRef.sourceType === undefined &&
+      resolveCitationSourceType(ipsOmittedTypeRef) === 'clinical_guideline' &&
+      ipsOmittedTypeRef.verificationStatus === 'draft',
+    'IPS 2026 citation omitting sourceType must infer clinical_guideline and default to draft'
+  );
+  const ipsDetails = getCitationValidationDetails(ipsOmittedTypeRef);
+  assert(
+    ipsDetails.sourceType === 'clinical_guideline' &&
+      ipsDetails.isPermitted &&
+      ipsDetails.issues.length === 0 &&
+      ipsDetails.missingFields.length === 0,
+    `Expected complete IPS 2026 guideline citation to have 0 issues, got: ${JSON.stringify(ipsDetails)}`
+  );
+
+  const ipsIncompleteRef = textbookCitationSchema.parse({
+    id: 'ips-ref-incomplete',
+    textbookTitle: 'Clinical practice guidelines for obsessive-compulsive disorder: 2025 update',
+    edition: '',
+    publicationYear: '2026',
+    section: '',
+    pageNumber: '',
+    officialSourceUrl: 'invalid-doi',
+  });
+  const ipsIncompleteDetails = getCitationValidationDetails(ipsIncompleteRef);
+  assert(
+    ipsIncompleteDetails.sourceType === 'clinical_guideline' &&
+      ipsIncompleteDetails.isPermitted &&
+      ipsIncompleteDetails.issues.includes('incomplete_citation') &&
+      ipsIncompleteDetails.missingFields.length === 4,
+    `Incomplete guideline citation must flag missing journal issue, section, printed page range, and DOI URL; got: ${JSON.stringify(ipsIncompleteDetails)}`
+  );
+  results.push('PASS [46] Guideline sourceType inference, draft default, and strict metadata completeness checks verified');
+
+  // Scenario 47: Simulated 11-algorithm IPS 2026 draft bundle passes draft validation with 0 unknown-source warnings
+  const simulatedAlgorithms = Array.from({ length: 11 }, (_, idx) => {
+    const src = ipsExpected[idx % ipsExpected.length];
+    return {
+      id: `ips-2026-alg-${idx + 1}`,
+      moduleType: 'algorithm' as const,
+      title: `IPS 2026 Treatment Algorithm #${idx + 1}`,
+      category: 'Treatment Algorithms',
+      summary: 'Representative draft test fixture referencing registered IPS 2026 guideline.',
+      severity: 'standard' as const,
+      relatedDrugSlugs: ['risperidone'],
+      status: 'draft' as const,
+      reviewerName: '',
+      lastReviewedDate: '',
+      version: 1,
+      metadata: {
+        diagnosis: `Disorder fixture ${idx + 1}`,
+        illnessPhase: 'Acute phase',
+        population: 'Adults',
+        sourceGuideline: src.title,
+        guidelineEditionAndYear: 'Vol. 68, Issue 1, 2026',
+        treatmentSteps: [
+          {
+            stepNumber: 1,
+            title: 'Initial step',
+            recommendations: 'Reference draft placeholder.',
+          },
+        ],
+      },
+      statements: [
+        {
+          id: `ips-stmt-${idx + 1}-1`,
+          text: 'Draft test statement citing registered IPS 2026 guideline without explicit sourceType.',
+          references: [
+            {
+              id: `ips-stmt-ref-${idx + 1}-1`,
+              textbookTitle: src.title,
+              edition: 'Vol. 68, Issue 1',
+              publicationYear: '2026',
+              section: 'Management recommendations',
+              pageNumber: '12-28',
+              officialSourceUrl: src.doiUrl,
+            },
+          ],
+        },
+      ],
+      references: [
+        {
+          id: `ips-entry-ref-${idx + 1}`,
+          textbookTitle: src.title,
+          edition: 'Vol. 68, Issue 1',
+          publicationYear: '2026',
+          section: 'Algorithm overview',
+          pageNumber: '1-45',
+          officialSourceUrl: src.doiUrl,
+        },
+      ],
+    };
+  });
+  const parsedIpsBundle = bulkBundleSchema.parse({
+    schemaVersion: '1.0',
+    clinicalEntries: simulatedAlgorithms,
+  });
+  assert(
+    parsedIpsBundle.clinicalEntries.length === 11,
+    'Simulated 11-algorithm IPS 2026 bundle must parse cleanly'
+  );
+  let totalUnknownWarnings = 0;
+  let totalIncompleteWarnings = 0;
+  for (const parsedEntry of parsedIpsBundle.clinicalEntries) {
+    const resolvedEntry = clinicalEntryImportSchema.parse(parsedEntry);
+    const fullEntry = {
+      ...resolvedEntry,
+      id: resolvedEntry.id || 'alg-fallback',
+      updatedByUid: adminAuth.uid,
+    };
+    const issues = detectEntryMissingReferences(fullEntry);
+    totalUnknownWarnings += issues.filter((i) => i.issue === 'unapproved_textbook').length;
+    totalIncompleteWarnings += issues.filter((i) => i.issue === 'incomplete_citation').length;
+    assert(fullEntry.status === 'draft', 'Imported IPS 2026 algorithm must remain in draft');
+    assert(
+      !canPublishClinicalEntry(fullEntry).allowed,
+      'IPS 2026 algorithm without reviewer sign-off must be blocked from publishing'
+    );
+    assert(
+      !isClinicalEntryClinicallyVerified(fullEntry),
+      'IPS 2026 algorithm must never be auto-marked clinically verified'
+    );
+  }
+  assert(
+    totalUnknownWarnings === 0 && totalIncompleteWarnings === 0,
+    `Expected 0 unknown/incomplete warnings across 11 IPS 2026 draft algorithms, got unknown=${totalUnknownWarnings}, incomplete=${totalIncompleteWarnings}`
+  );
+  results.push('PASS [47] 11-algorithm IPS 2026 draft bundle passes validation with 0 unknown-source warnings and preserves publish/verification gates');
+
+  // Scenario 48: Incomplete clinical guideline citation blocks publishing even when reviewer metadata is set
+  const incompleteGuidelineEntry = {
+    ...parsedIpsBundle.clinicalEntries[0],
+    id: 'ips-incomplete-publish-test',
+    reviewerName: 'Dr. Krupang Darji',
+    lastReviewedDate: '2026-12-21',
+    references: [ipsIncompleteRef],
+    statements: [],
+    updatedByUid: adminAuth.uid,
+  };
+  const incompleteGate = canPublishClinicalEntry(incompleteGuidelineEntry);
+  assert(
+    !incompleteGate.allowed &&
+      incompleteGate.reasons.some((r) => r.includes('clinical guideline citation')),
+    'Publishing must be blocked when a clinical guideline citation is missing required fields'
+  );
+  results.push('PASS [48] Incomplete clinical guideline citations remain blocked at publish gate');
+
+  // Scenario 49: Published "Acute mania — Acute treatment" entry with unverified entry-level & statement-level citations
+  const acuteManiaEntry: ClinicalEntry = {
+    id: 'algorithm-acute-mania-acute-treatment',
+    moduleType: 'algorithm',
+    title: 'Acute mania — Acute treatment',
+    category: 'Bipolar Disorder',
+    summary: 'Stepwise acute mania algorithm fixture referencing registered IPS 2026 bipolar guideline.',
+    severity: 'high_risk',
+    relatedDrugSlugs: ['lithium', 'valproate', 'olanzapine'],
+    status: 'published',
+    reviewerName: 'Dr. Krupang Darji',
+    lastReviewedDate: '2026-12-21',
+    version: 1,
+    updatedByUid: adminAuth.uid,
+    metadata: {
+      diagnosis: 'Acute mania',
+      illnessPhase: 'Acute treatment',
+      population: 'Adults',
+      sourceGuideline:
+        'Clinical practice guidelines for the management of bipolar disorder: 2025 update',
+      guidelineEditionAndYear: 'Vol. 68, Issue 1, 2026',
+      treatmentSteps: [
+        {
+          stepNumber: 1,
+          title: 'First-line acute stabilization',
+          recommendations: 'Fixture placeholder referencing IPS 2026 bipolar guideline.',
+        },
+      ],
+      prerequisites: 'Baseline clinical assessment.',
+      exceptions: 'Mixed features / pregnancy considerations.',
+      contraindications: 'Per individual agent monograph.',
+      monitoring: 'Clinical symptom and laboratory monitoring.',
+    },
+    references: [
+      {
+        id: 'am-entry-ref-1',
+        textbookTitle:
+          'Clinical practice guidelines for the management of bipolar disorder: 2025 update',
+        sourceType: 'clinical_guideline',
+        authorOrEditor: 'Indian Psychiatric Society',
+        edition: 'Vol. 68, Issue 1',
+        publicationYear: '2026',
+        chapter: '',
+        section: 'Acute mania overview',
+        pageNumber: '12-30',
+        officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1186_25',
+        verificationStatus: 'draft',
+        reviewDate: '',
+      },
+    ],
+    statements: [
+      {
+        id: 'am-stmt-1',
+        label: 'First-line monotherapy',
+        text: 'Representative statement citing IPS 2026 bipolar guideline.',
+        references: [
+          {
+            id: 'am-stmt-ref-1',
+            textbookTitle:
+              'Clinical practice guidelines for the management of bipolar disorder: 2025 update',
+            sourceType: 'clinical_guideline',
+            authorOrEditor: 'Indian Psychiatric Society',
+            edition: 'Vol. 68, Issue 1',
+            publicationYear: '2026',
+            chapter: '',
+            section: 'Pharmacotherapy of acute mania',
+            pageNumber: '15-18',
+            officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1186_25',
+            verificationStatus: 'draft',
+            reviewDate: '',
+          },
+          {
+            id: 'am-stmt-ref-2',
+            textbookTitle: "Stahl's Essential Psychopharmacology: Prescriber's Guide",
+            sourceType: 'textbook',
+            authorOrEditor: 'Stephen M. Stahl',
+            edition: '8th Edition',
+            publicationYear: '2024',
+            chapter: 'Mood stabilizers',
+            section: 'Lithium',
+            pageNumber: '421-425',
+            verificationStatus: 'draft',
+            reviewDate: '',
+          },
+        ],
+      },
+    ],
+  };
+
+  const unreviewedSiblingAlg: ClinicalEntry = {
+    ...acuteManiaEntry,
+    id: 'algorithm-unreviewed-sibling',
+    title: 'Schizophrenia — Acute treatment (Unreviewed)',
+  };
+
+  const amInitialStats = getClinicalEntryCitationStats(acuteManiaEntry);
+  assert(
+    amInitialStats.total === 3 &&
+      amInitialStats.entryLevelTotal === 1 &&
+      amInitialStats.statementLevelTotal === 2 &&
+      amInitialStats.verified === 0 &&
+      amInitialStats.entryLevelVerified === 0 &&
+      amInitialStats.statementLevelVerified === 0 &&
+      !amInitialStats.allVerified,
+    `Acute mania must report 0/3 individually verified citations (0/1 entry, 0/2 stmt); got ${JSON.stringify(amInitialStats)}`
+  );
+  const amInitialReasons = getClinicalEntryBlockReasons(acuteManiaEntry);
+  assert(
+    amInitialReasons.some((r) => r.code === 'unverified_citation') &&
+      extractTreatmentAlgorithms([acuteManiaEntry]).filter((a) => a.isVerifiedAlgorithm).length === 0,
+    'Published Acute mania entry with unverified citations must be blocked with unverified_citation reason'
+  );
+  results.push('PASS [49] Acute mania reports true 0/3 verified citations (entry + statement) and stays blocked');
+
+  // Scenario 50: Exact block reason classification across all 4 required failure modes
+  const unapprovedAlg: ClinicalEntry = {
+    ...acuteManiaEntry,
+    references: [
+      {
+        ...acuteManiaEntry.references[0],
+        textbookTitle: 'Unlisted Blog Post',
+        verificationStatus: 'verified',
+      },
+    ],
+  };
+  assert(
+    getClinicalEntryBlockReasons(unapprovedAlg).some((r) => r.code === 'unapproved_source'),
+    'Must report unapproved_source for unregistered source'
+  );
+  const missingReviewerAlg: ClinicalEntry = {
+    ...acuteManiaEntry,
+    reviewerName: '',
+    lastReviewedDate: '',
+  };
+  const missCodes = new Set(getClinicalEntryBlockReasons(missingReviewerAlg).map((r) => r.code));
+  assert(
+    missCodes.has('missing_reviewer') && missCodes.has('missing_review_date'),
+    'Must report missing_reviewer and missing_review_date separately'
+  );
+  const badMetaAlg: ClinicalEntry = {
+    ...acuteManiaEntry,
+    metadata: { diagnosis: 'Acute mania' },
+  };
+  assert(
+    getClinicalEntryBlockReasons(badMetaAlg).some((r) => r.code === 'invalid_algorithm_metadata'),
+    'Must report invalid_algorithm_metadata when required algorithm structure is missing'
+  );
+  results.push('PASS [50] Exact block reasons reported for unverified citation, unapproved source, missing reviewer/date, and invalid metadata');
+
+  // Scenario 51: Explicit reviewer citation verification preserves all existing citations and gates partial vs full review
+  const amCitItems = listClinicalEntryCitations(acuteManiaEntry);
+  assert(
+    amCitItems.length === 3 &&
+      amCitItems.filter((c) => c.scope === 'entry').length === 1 &&
+      amCitItems.filter((c) => c.scope === 'statement').length === 2,
+    'listClinicalEntryCitations must enumerate all entry-level and statement-level citations'
+  );
+  let threwWithoutAttestation = false;
+  try {
+    applyExplicitCitationVerificationToEntry(acuteManiaEntry, new Set([amCitItems[0].key]), {
+      targetStatus: 'verified',
+      reviewerName: 'Dr. Krupang Darji',
+      reviewDate: '2026-12-21',
+      confirmedExplicitly: false,
+    });
+  } catch {
+    threwWithoutAttestation = true;
+  }
+  assert(threwWithoutAttestation, 'Explicit confirmation must be required');
+
+  // Partial verification (1/3 entry-level only) must keep Acute mania blocked
+  const partialRes = applyExplicitCitationVerificationToEntry(
+    acuteManiaEntry,
+    new Set([amCitItems[0].key]),
+    {
+      targetStatus: 'verified',
+      reviewerName: 'Dr. Krupang Darji',
+      reviewDate: '2026-12-21',
+      confirmedExplicitly: true,
+    }
+  );
+  const partialStats = getClinicalEntryCitationStats(partialRes.updatedEntry);
+  assert(
+    partialRes.updatedCount === 1 &&
+      partialStats.verified === 1 &&
+      partialStats.total === 3 &&
+      partialStats.entryLevelVerified === 1 &&
+      partialStats.statementLevelVerified === 0 &&
+      !isClinicalEntryClinicallyVerified(partialRes.updatedEntry),
+    'Partial verification (1/3) must preserve all 3 citations and keep Acute mania blocked'
+  );
+
+  // Full explicit verification (all 3 citations) makes Acute mania appear on Treatment Algorithms while sibling stays blocked
+  const fullRes = applyExplicitCitationVerificationToEntry(
+    partialRes.updatedEntry,
+    new Set([amCitItems[1].key, amCitItems[2].key]),
+    {
+      targetStatus: 'verified',
+      reviewerName: 'Dr. Krupang Darji',
+      reviewDate: '2026-12-21',
+      verificationNote: 'Checked against primary guideline and textbook pages.',
+      confirmedExplicitly: true,
+    }
+  );
+  const fullStats = getClinicalEntryCitationStats(fullRes.updatedEntry);
+  const origIds = [
+    ...acuteManiaEntry.references.map((r) => r.id),
+    ...acuteManiaEntry.statements.flatMap((s) => s.references.map((r) => r.id)),
+  ].sort();
+  const nextIds = [
+    ...fullRes.updatedEntry.references.map((r) => r.id),
+    ...fullRes.updatedEntry.statements.flatMap((s) => s.references.map((r) => r.id)),
+  ].sort();
+  assert(
+    fullRes.updatedCount === 2 &&
+      fullStats.verified === 3 &&
+      fullStats.total === 3 &&
+      fullStats.allVerified &&
+      JSON.stringify(origIds) === JSON.stringify(nextIds) &&
+      fullRes.updatedEntry.reviewerName === 'Dr. Krupang Darji' &&
+      fullRes.updatedEntry.lastReviewedDate === '2026-12-21',
+    'Full explicit verification must verify all 3 citations without deleting or replacing any existing citation'
+  );
+  const algResults = extractTreatmentAlgorithms([fullRes.updatedEntry, unreviewedSiblingAlg]);
+  const activeAlgs = algResults.filter((a) => a.isVerifiedAlgorithm && a.structured);
+  const blockedAlgs = algResults.filter((a) => !(a.isVerifiedAlgorithm && a.structured));
+  assert(
+    activeAlgs.length === 1 &&
+      activeAlgs[0].entry.id === 'algorithm-acute-mania-acute-treatment' &&
+      blockedAlgs.length === 1 &&
+      blockedAlgs[0].entry.id === 'algorithm-unreviewed-sibling' &&
+      blockedAlgs[0].blockReasons.some((r) => r.code === 'unverified_citation'),
+    'Verified Acute mania algorithm must appear on Treatment Algorithms page while unreviewed sibling remains blocked'
+  );
+  results.push('PASS [51 & 52] Explicit non-destructive verification releases Acute mania (3/3 verified) and keeps unreviewed entries blocked');
 
   console.log('\nPsychRx Security & Workflow Verification Results:');
   for (const line of results) {

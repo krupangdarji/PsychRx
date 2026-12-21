@@ -10,7 +10,10 @@ import {
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
-import { isRegulatorySourceType } from '@/src/data/permittedTextbooks';
+import {
+  isClinicalGuidelineSourceType,
+  isRegulatorySourceType,
+} from '@/src/data/permittedTextbooks';
 import { stripUndefinedDeep } from '@/src/lib/clinicalRepository';
 import { auditMonographGovernance } from '@/src/lib/completenessAudit';
 import { auth, db } from '@/src/lib/firebase';
@@ -759,9 +762,14 @@ export function evaluateTextbookBulkPreflight(
 
   for (const book of books) {
     const isReg = isRegulatorySourceType(book.sourceType);
+    const isGuideline = isClinicalGuidelineSourceType(book.sourceType);
     const hasMetadataWarning = isReg
       ? !book.publisher?.trim() || !isValidOfficialSourceUrl(book.officialSourceUrl)
-      : !book.edition?.trim() || !book.publicationYear?.trim();
+      : isGuideline
+        ? !book.edition?.trim() ||
+          !book.publicationYear?.trim() ||
+          !isValidOfficialSourceUrl(book.officialSourceUrl)
+        : !book.edition?.trim() || !book.publicationYear?.trim();
     if (hasMetadataWarning) missingCitationsCount += 1;
     if (book.status === 'draft' || book.status === 'pending_review') {
       requiresClinicalVerificationCount += 1;
@@ -818,6 +826,23 @@ export function evaluateTextbookBulkPreflight(
         title: book.title,
         currentStatus: book.status,
         reason: 'Regulatory source requires publisher and valid officialSourceUrl.',
+      });
+      continue;
+    }
+
+    if (
+      (action === 'verify' || action === 'publish' || action === 'verify_and_publish') &&
+      isGuideline &&
+      (!book.edition?.trim() ||
+        !book.publicationYear?.trim() ||
+        !isValidOfficialSourceUrl(book.officialSourceUrl))
+    ) {
+      blockedRecords.push({
+        id: book.id,
+        title: book.title,
+        currentStatus: book.status,
+        reason:
+          'Clinical guideline source requires journal issue, publication year, and valid DOI URL.',
       });
       continue;
     }

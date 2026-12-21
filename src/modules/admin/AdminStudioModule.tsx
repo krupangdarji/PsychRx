@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BookCheck,
   CheckCircle2,
   Edit3,
   History,
@@ -33,6 +34,8 @@ import { Textarea } from '@/src/components/ui/textarea';
 import { useClinical } from '@/src/context/ClinicalContext';
 import {
   findPermittedSource,
+  formatReferenceSourceType,
+  isClinicalGuidelineSourceType,
   isRegulatorySourceType,
   PENDING_REFERENCE_MESSAGE,
   PERMITTED_TEXTBOOK_TITLES,
@@ -67,6 +70,8 @@ import { auditMonographGovernance } from '@/src/lib/completenessAudit';
 import {
   canPublishClinicalEntry,
   canPublishMonograph,
+  getClinicalEntryBlockReasons,
+  getClinicalEntryCitationStats,
   isValidOfficialSourceUrl,
   toSlug,
 } from '@/src/lib/validation';
@@ -77,6 +82,7 @@ import {
   BulkProgressDialog,
 } from '@/src/modules/admin/BulkWorkflowDialogs';
 import { ClassificationCitationPanel } from '@/src/modules/admin/ClassificationCitationPanel';
+import { EntryCitationReviewDialog } from '@/src/modules/admin/EntryCitationReviewDialog';
 import { InteractionSeverityQueuePanel } from '@/src/modules/admin/InteractionSeverityQueuePanel';
 import { MigrationBackupPanel } from '@/src/modules/admin/MigrationBackupPanel';
 import { ModuleCoverageDashboard } from '@/src/modules/admin/ModuleCoverageDashboard';
@@ -218,7 +224,7 @@ export const AdminStudioModule: React.FC = () => {
 
   // Persistent filter / sort / pagination state for Reference Sources
   const [textbookFilter, setTextbookFilter] = useState<
-    'all' | ContentStatus | 'missing_metadata' | 'regulatory' | 'textbook'
+    'all' | ContentStatus | 'missing_metadata' | 'regulatory' | 'guideline' | 'textbook'
   >('all');
   const [textbookSearch, setTextbookSearch] = useState('');
   const [textbookSortKey, setTextbookSortKey] = useState<TextbookSortKey>('title');
@@ -233,6 +239,7 @@ export const AdminStudioModule: React.FC = () => {
   const [confirmDeleteDrug, setConfirmDeleteDrug] = useState<DrugMonograph | null>(null);
   const [auditingDrug, setAuditingDrug] = useState<DrugMonograph | null>(null);
   const [pendingPublishDrug, setPendingPublishDrug] = useState<DrugMonograph | null>(null);
+  const [reviewingCitationsEntry, setReviewingCitationsEntry] = useState<ClinicalEntry | null>(null);
   const [safetyAcknowledged, setSafetyAcknowledged] = useState(false);
   const [publishingConfirmed, setPublishingConfirmed] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -453,13 +460,10 @@ export const AdminStudioModule: React.FC = () => {
             dir * (SEVERITY_ORDER[getEntryMaxSeverity(a)] - SEVERITY_ORDER[getEntryMaxSeverity(b)])
           );
         case 'citations': {
-          const ra =
-            (a.references?.length || 0) +
-            (a.statements || []).reduce((s, st) => s + (st.references?.length || 0), 0);
-          const rb =
-            (b.references?.length || 0) +
-            (b.statements || []).reduce((s, st) => s + (st.references?.length || 0), 0);
-          return dir * (ra - rb);
+          const sa = getClinicalEntryCitationStats(a);
+          const sb = getClinicalEntryCitationStats(b);
+          if (sa.verified !== sb.verified) return dir * (sa.verified - sb.verified);
+          return dir * (sa.total - sb.total);
         }
         case 'updated':
           return dir * (a.updatedAt || a.lastReviewedDate || '').localeCompare(b.updatedAt || b.lastReviewedDate || '');
@@ -489,11 +493,17 @@ export const AdminStudioModule: React.FC = () => {
     const q = textbookSearch.trim().toLowerCase();
     const list = textbooks.filter((book) => {
       const isReg = isRegulatorySourceType(book.sourceType);
+      const isGuideline = isClinicalGuidelineSourceType(book.sourceType);
       const missingMeta = isReg
         ? !book.publisher?.trim() || !isValidOfficialSourceUrl(book.officialSourceUrl)
-        : !book.edition?.trim() || !book.publicationYear?.trim();
+        : isGuideline
+          ? !book.edition?.trim() ||
+            !book.publicationYear?.trim() ||
+            !isValidOfficialSourceUrl(book.officialSourceUrl)
+          : !book.edition?.trim() || !book.publicationYear?.trim();
       if (textbookFilter === 'regulatory' && !isReg) return false;
-      if (textbookFilter === 'textbook' && isReg) return false;
+      if (textbookFilter === 'guideline' && !isGuideline) return false;
+      if (textbookFilter === 'textbook' && (isReg || isGuideline)) return false;
       if (textbookFilter === 'missing_metadata' && !missingMeta) return false;
       if (
         (textbookFilter === 'draft' ||
@@ -1168,11 +1178,17 @@ export const AdminStudioModule: React.FC = () => {
     const id = editingEntry?.id || `${entryModule}-${toSlug(entryTitle)}-${Date.now().toString(36)}`;
     const matchedSource = findPermittedSource(entryTextbook);
     const isReg = matchedSource?.sourceType === 'regulatory_product_information';
-    const existingFirstRef = editingEntry?.references?.[0];
+    const isGuideline = matchedSource?.sourceType === 'clinical_guideline';
+    const existingEntryRefs = editingEntry?.references || [];
+    const existingFirstRef = existingEntryRefs[0];
     const citation: TextbookCitation = {
       id: existingFirstRef?.id || `ref-${Date.now()}`,
       textbookTitle: entryTextbook,
-      sourceType: isReg ? 'regulatory_product_information' : 'textbook',
+      sourceType: isReg
+        ? 'regulatory_product_information'
+        : isGuideline
+          ? 'clinical_guideline'
+          : 'textbook',
       authorOrEditor: existingFirstRef?.authorOrEditor || '',
       edition: entryEdition,
       publicationYear: entryYear,
@@ -1186,11 +1202,49 @@ export const AdminStudioModule: React.FC = () => {
             revisionDate: entryRevisionDate,
             officialSourceUrl: entryOfficialUrl || matchedSource?.officialSourceUrl || '',
           }
-        : {}),
-      // Never auto-verify regulatory references
-      verificationStatus: isReg && entryStatus === 'verified' ? 'draft' : entryStatus,
-      reviewDate: new Date().toISOString().slice(0, 10),
+        : isGuideline
+          ? {
+              publisher: entryPublisher || matchedSource?.publisher || '',
+              jurisdiction: matchedSource?.jurisdiction || '',
+              officialSourceUrl: entryOfficialUrl || matchedSource?.officialSourceUrl || '',
+            }
+          : {}),
+      // Preserve existing verification status when editing metadata; never auto-verify regulatory or clinical guideline references
+      verificationStatus:
+        existingFirstRef?.verificationStatus ||
+        ((isReg || isGuideline) && entryStatus === 'verified' ? 'draft' : entryStatus),
+      reviewDate: existingFirstRef?.reviewDate || new Date().toISOString().slice(0, 10),
+      ...(existingFirstRef?.verifiedBy ? { verifiedBy: existingFirstRef.verifiedBy } : {}),
+      ...(existingFirstRef?.notes ? { notes: existingFirstRef.notes } : {}),
     };
+
+    // Preserve all existing entry-level and statement-level citations intact
+    const nextEntryRefs =
+      existingEntryRefs.length > 0
+        ? [citation, ...existingEntryRefs.slice(1)]
+        : editingEntry
+          ? []
+          : [citation];
+
+    const existingFirstStmt = editingEntry?.statements?.[0];
+    const existingFirstStmtRefs = existingFirstStmt?.references || [];
+    const nextStatements = entryStatementText.trim()
+      ? [
+          {
+            ...(existingFirstStmt || { id: `stmt-${Date.now()}` }),
+            text: entryStatementText.trim(),
+            severity: entrySeverity,
+            references:
+              existingFirstStmtRefs.length > 0
+                ? existingFirstStmtRefs
+                : editingEntry
+                  ? []
+                  : [citation],
+          },
+          ...(editingEntry?.statements?.slice(1) || []),
+        ]
+      : editingEntry?.statements || [];
+
     await saveClinicalEntry({
       id,
       moduleType: entryModule,
@@ -1200,21 +1254,11 @@ export const AdminStudioModule: React.FC = () => {
       severity: entrySeverity,
       relatedDrugSlugs: editingEntry?.relatedDrugSlugs || [],
       metadata: editingEntry?.metadata,
-      statements: entryStatementText.trim()
-        ? [
-            {
-              id: editingEntry?.statements?.[0]?.id || `stmt-${Date.now()}`,
-              text: entryStatementText.trim(),
-              severity: entrySeverity,
-              references: [citation],
-            },
-            ...(editingEntry?.statements?.slice(1) || []),
-          ]
-        : editingEntry?.statements || [],
-      references: [citation],
+      statements: nextStatements,
+      references: nextEntryRefs,
       status: entryStatus,
-      reviewerName: reviewerLabel,
-      lastReviewedDate: new Date().toISOString().slice(0, 10),
+      reviewerName: editingEntry?.reviewerName?.trim() || reviewerLabel,
+      lastReviewedDate: editingEntry?.lastReviewedDate?.trim() || new Date().toISOString().slice(0, 10),
       version: editingEntry?.version || 1,
     });
     setEntryModalOpen(false);
@@ -2226,17 +2270,9 @@ export const AdminStudioModule: React.FC = () => {
                       const isSelected = selectedEntryIds.has(entry.id);
                       const maxSev = getEntryMaxSeverity(entry);
                       const highRiskProtocol = isHighRiskClinicalEntry(entry);
-                      const totalRefs =
-                        (entry.references?.length || 0) +
-                        (entry.statements || []).reduce(
-                          (s, st) => s + (st.references?.length || 0),
-                          0
-                        );
-                      const gate = canPublishClinicalEntry({
-                        ...entry,
-                        reviewerName: entry.reviewerName || reviewerLabel,
-                        lastReviewedDate: entry.lastReviewedDate || '2026-01-01',
-                      });
+                      const citStats = getClinicalEntryCitationStats(entry);
+                      const blockReasons = getClinicalEntryBlockReasons(entry);
+                      const isDisplayReady = blockReasons.length === 0;
 
                       return (
                         <tr
@@ -2275,18 +2311,40 @@ export const AdminStudioModule: React.FC = () => {
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3 font-mono tabular-nums">
-                            {gate.allowed ? (
-                              <span className="text-teal-700 dark:text-teal-400">
-                                {totalRefs} verified src
-                              </span>
-                            ) : (
-                              <span
-                                className="text-amber-700 dark:text-amber-400"
-                                title={gate.reasons.join(' ')}
-                              >
-                                {totalRefs} ref · Flagged
-                              </span>
+                          <td
+                            className="px-4 py-3 font-mono tabular-nums"
+                            title={
+                              blockReasons.length > 0
+                                ? blockReasons.map((r) => `${r.label}: ${r.detail}`).join('\n')
+                                : 'All entry-level and statement-level citations verified and eligible for display.'
+                            }
+                          >
+                            <div
+                              className={
+                                isDisplayReady
+                                  ? 'text-teal-700 dark:text-teal-400 font-medium'
+                                  : 'text-amber-700 dark:text-amber-400 font-medium'
+                              }
+                            >
+                              {citStats.total === 0
+                                ? '0/0 verified'
+                                : `${citStats.verified}/${citStats.total} verified`}
+                            </div>
+                            {citStats.total > 0 && (
+                              <div className="text-[10px] font-normal text-muted-foreground">
+                                {citStats.entryLevelVerified}/{citStats.entryLevelTotal} entry ·{' '}
+                                {citStats.statementLevelVerified}/{citStats.statementLevelTotal}{' '}
+                                stmt
+                              </div>
+                            )}
+                            {blockReasons.length > 0 && (
+                              <div className="mt-0.5 font-sans text-[10px] font-normal text-amber-800 dark:text-amber-300 leading-snug max-w-[220px]">
+                                Blocked:{' '}
+                                {blockReasons
+                                  .filter((r) => r.code !== 'entry_not_verified_or_published')
+                                  .map((r) => r.label)
+                                  .join(' · ') || blockReasons.map((r) => r.label).join(' · ')}
+                              </div>
                             )}
                           </td>
                           <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
@@ -2330,6 +2388,14 @@ export const AdminStudioModule: React.FC = () => {
                                   Unpublish
                                 </Button>
                               )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setReviewingCitationsEntry(entry)}
+                              >
+                                <BookCheck className="h-3.5 w-3.5" />
+                                Review Citations
+                              </Button>
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -2481,6 +2547,7 @@ export const AdminStudioModule: React.FC = () => {
                 [
                   { value: 'all', label: 'All Sources' },
                   { value: 'textbook', label: 'Textbooks' },
+                  { value: 'guideline', label: 'Clinical Guidelines' },
                   { value: 'regulatory', label: 'Regulatory Info' },
                   { value: 'draft', label: 'Draft' },
                   { value: 'pending_review', label: 'Pending Review' },
@@ -2594,6 +2661,7 @@ export const AdminStudioModule: React.FC = () => {
                 <tbody className="divide-y divide-border">
                   {visibleTextbooks.map((book) => {
                     const isReg = isRegulatorySourceType(book.sourceType);
+                    const isGuideline = isClinicalGuidelineSourceType(book.sourceType);
                     const isSelected = selectedTextbookIds.has(book.id);
                     return (
                       <tr
@@ -2611,13 +2679,13 @@ export const AdminStudioModule: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 font-medium text-foreground">{book.title}</td>
                         <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
-                          {isReg ? 'Regulatory product info' : 'Textbook'}
+                          {formatReferenceSourceType(book.sourceType)}
                         </td>
                         <td className="px-4 py-3">
                           <StatusText status={book.status} />
                         </td>
                         <td className="px-4 py-3 text-muted-foreground">
-                          {isReg
+                          {isReg || isGuideline
                             ? book.publisher || book.authorsOrEditors || PENDING_REFERENCE_MESSAGE
                             : book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
                         </td>
@@ -2625,9 +2693,12 @@ export const AdminStudioModule: React.FC = () => {
                           {isReg
                             ? [book.jurisdiction, book.revisionDate].filter(Boolean).join(' · ') ||
                               'Section & URL cited per entry'
-                            : book.edition || book.publicationYear
-                              ? `${book.edition || '—'} / ${book.publicationYear || '—'}`
-                              : PENDING_REFERENCE_MESSAGE}
+                            : isGuideline
+                              ? [book.edition, book.publicationYear].filter(Boolean).join(' · ') ||
+                                'Issue, pages & DOI cited per entry'
+                              : book.edition || book.publicationYear
+                                ? `${book.edition || '—'} / ${book.publicationYear || '—'}`
+                                : PENDING_REFERENCE_MESSAGE}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <Button variant="outline" size="sm" onClick={() => setEditingBook({ ...book })}>
@@ -3094,7 +3165,9 @@ export const AdminStudioModule: React.FC = () => {
               />
             </div>
             <div className="space-y-1 sm:col-span-2">
-              <label className="text-xs font-medium">Permitted Source (Textbook or Regulatory)</label>
+              <label className="text-xs font-medium">
+                Permitted Source (Textbook, Regulatory, or Clinical Guideline)
+              </label>
               <select
                 value={entryTextbook}
                 onChange={(e) => {
@@ -3103,6 +3176,11 @@ export const AdminStudioModule: React.FC = () => {
                   const matched = findPermittedSource(val);
                   if (matched?.sourceType === 'regulatory_product_information') {
                     if (!entryPublisher) setEntryPublisher(matched.publisher || '');
+                    if (!entryOfficialUrl) setEntryOfficialUrl(matched.officialSourceUrl || '');
+                  } else if (matched?.sourceType === 'clinical_guideline') {
+                    if (!entryPublisher) setEntryPublisher(matched.publisher || '');
+                    if (!entryEdition) setEntryEdition(matched.edition || '');
+                    if (!entryYear) setEntryYear(matched.publicationYear || '');
                     if (!entryOfficialUrl) setEntryOfficialUrl(matched.officialSourceUrl || '');
                   }
                 }}
@@ -3136,6 +3214,36 @@ export const AdminStudioModule: React.FC = () => {
                   value={entryOfficialUrl}
                   onChange={(e) => setEntryOfficialUrl(e.target.value)}
                   placeholder="Official Source URL *"
+                />
+              </>
+            ) : findPermittedSource(entryTextbook)?.sourceType === 'clinical_guideline' ? (
+              <>
+                <Input
+                  value={entryEdition}
+                  onChange={(e) => setEntryEdition(e.target.value)}
+                  placeholder="Journal Issue * (e.g., Vol. 68, Issue 1)"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    value={entryYear}
+                    onChange={(e) => setEntryYear(e.target.value)}
+                    placeholder="Year *"
+                  />
+                  <Input
+                    value={entryCitationPage}
+                    onChange={(e) => setEntryCitationPage(e.target.value)}
+                    placeholder="Page Range *"
+                  />
+                </div>
+                <Input
+                  value={entrySection}
+                  onChange={(e) => setEntrySection(e.target.value)}
+                  placeholder="Section *"
+                />
+                <Input
+                  value={entryOfficialUrl}
+                  onChange={(e) => setEntryOfficialUrl(e.target.value)}
+                  placeholder="DOI URL * (https://doi.org/...)"
                 />
               </>
             ) : (
@@ -3188,7 +3296,9 @@ export const AdminStudioModule: React.FC = () => {
                 placeholder={
                   isRegulatorySourceType(editingBook.sourceType)
                     ? 'Marketing Authorisation Holder / Authority'
-                    : 'Author(s) or Editor(s)'
+                    : isClinicalGuidelineSourceType(editingBook.sourceType)
+                      ? 'Issuing Society / Guideline Authors'
+                      : 'Author(s) or Editor(s)'
                 }
               />
               {isRegulatorySourceType(editingBook.sourceType) ? (
@@ -3215,6 +3325,30 @@ export const AdminStudioModule: React.FC = () => {
                       setEditingBook({ ...editingBook, officialSourceUrl: e.target.value })
                     }
                     placeholder="Official Source URL (https://...)"
+                  />
+                </>
+              ) : isClinicalGuidelineSourceType(editingBook.sourceType) ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input
+                      value={editingBook.edition}
+                      onChange={(e) => setEditingBook({ ...editingBook, edition: e.target.value })}
+                      placeholder="Journal Issue (e.g., Vol. 68, Issue 1)"
+                    />
+                    <Input
+                      value={editingBook.publicationYear}
+                      onChange={(e) =>
+                        setEditingBook({ ...editingBook, publicationYear: e.target.value })
+                      }
+                      placeholder="Publication Year (e.g., 2026)"
+                    />
+                  </div>
+                  <Input
+                    value={editingBook.officialSourceUrl || ''}
+                    onChange={(e) =>
+                      setEditingBook({ ...editingBook, officialSourceUrl: e.target.value })
+                    }
+                    placeholder="DOI URL (https://doi.org/...)"
                   />
                 </>
               ) : (
@@ -3258,6 +3392,22 @@ export const AdminStudioModule: React.FC = () => {
           )}
         </DialogContent>
       </Dialog>
+
+      <EntryCitationReviewDialog
+        open={Boolean(reviewingCitationsEntry)}
+        entry={reviewingCitationsEntry}
+        reviewerDefaultName={reviewerLabel}
+        onOpenChange={(open) => {
+          if (!open) setReviewingCitationsEntry(null);
+        }}
+        onSaved={async (updatedEntry, updatedCount) => {
+          await refreshData();
+          const stats = getClinicalEntryCitationStats(updatedEntry);
+          setActionNotice(
+            `Saved explicit citation review for "${updatedEntry.title}": updated ${updatedCount} citation(s). Verified count is now ${stats.verified}/${stats.total} (${stats.entryLevelVerified}/${stats.entryLevelTotal} entry-level · ${stats.statementLevelVerified}/${stats.statementLevelTotal} statement-level). Existing citations preserved.`
+          );
+        }}
+      />
     </div>
   );
 };

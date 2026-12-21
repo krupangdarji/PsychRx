@@ -140,6 +140,71 @@ export const PERMITTED_TEXTBOOKS_REGISTRY: PermittedTextbookRecord[] = [
     notes:
       'Approved official regulatory product information (UK Summary of Product Characteristics). Citations require source title, publisher, revision date, document section number, and official source URL; never automatically marked clinically verified.',
   },
+  {
+    id: 'ips-2026-schizophrenia-cpg',
+    title:
+      'Clinical practice guidelines for management of schizophrenia in India: A comprehensive overview',
+    shortCode: 'IPS-CPG-SCZ',
+    sourceType: 'clinical_guideline',
+    authorsOrEditors: 'Indian Psychiatric Society',
+    edition: 'Vol. 68, Issue 1',
+    publicationYear: '2026',
+    publisher: 'Indian Journal of Psychiatry',
+    jurisdiction: 'India',
+    officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1341_25',
+    permitted: true,
+    status: 'published',
+    notes:
+      'Approved clinical practice guideline (Indian Journal of Psychiatry, Volume 68, Issue 1, 2026). Citations require exact source title, journal issue, publication year, section, printed page range, and DOI URL; never automatically marked clinically verified.',
+  },
+  {
+    id: 'ips-2026-bipolar-cpg',
+    title: 'Clinical practice guidelines for the management of bipolar disorder: 2025 update',
+    shortCode: 'IPS-CPG-BP',
+    sourceType: 'clinical_guideline',
+    authorsOrEditors: 'Indian Psychiatric Society',
+    edition: 'Vol. 68, Issue 1',
+    publicationYear: '2026',
+    publisher: 'Indian Journal of Psychiatry',
+    jurisdiction: 'India',
+    officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1186_25',
+    permitted: true,
+    status: 'published',
+    notes:
+      'Approved clinical practice guideline (Indian Journal of Psychiatry, Volume 68, Issue 1, 2026). Citations require exact source title, journal issue, publication year, section, printed page range, and DOI URL; never automatically marked clinically verified.',
+  },
+  {
+    id: 'ips-2026-depression-cpg',
+    title: 'Clinical practice guideline for assessment and management of depression in India',
+    shortCode: 'IPS-CPG-DEP',
+    sourceType: 'clinical_guideline',
+    authorsOrEditors: 'Indian Psychiatric Society',
+    edition: 'Vol. 68, Issue 1',
+    publicationYear: '2026',
+    publisher: 'Indian Journal of Psychiatry',
+    jurisdiction: 'India',
+    officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1321_25',
+    permitted: true,
+    status: 'published',
+    notes:
+      'Approved clinical practice guideline (Indian Journal of Psychiatry, Volume 68, Issue 1, 2026). Citations require exact source title, journal issue, publication year, section, printed page range, and DOI URL; never automatically marked clinically verified.',
+  },
+  {
+    id: 'ips-2026-ocd-cpg',
+    title: 'Clinical practice guidelines for obsessive-compulsive disorder: 2025 update',
+    shortCode: 'IPS-CPG-OCD',
+    sourceType: 'clinical_guideline',
+    authorsOrEditors: 'Indian Psychiatric Society',
+    edition: 'Vol. 68, Issue 1',
+    publicationYear: '2026',
+    publisher: 'Indian Journal of Psychiatry',
+    jurisdiction: 'India',
+    officialSourceUrl: 'https://doi.org/10.4103/indianjpsychiatry_1259_25',
+    permitted: true,
+    status: 'published',
+    notes:
+      'Approved clinical practice guideline (Indian Journal of Psychiatry, Volume 68, Issue 1, 2026). Citations require exact source title, journal issue, publication year, section, printed page range, and DOI URL; never automatically marked clinically verified.',
+  },
 ];
 
 export const PERMITTED_TEXTBOOK_TITLES = PERMITTED_TEXTBOOKS_REGISTRY.map((t) => t.title);
@@ -164,13 +229,27 @@ export function isRegulatorySourceType(sourceType?: string): boolean {
   );
 }
 
+export function isClinicalGuidelineSourceType(sourceType?: string): boolean {
+  if (!sourceType) return false;
+  const normalized = sourceType.trim().toLowerCase();
+  return (
+    normalized === 'clinical_guideline' ||
+    normalized === 'clinical guideline' ||
+    normalized === 'clinical_practice_guideline' ||
+    normalized === 'clinical practice guideline'
+  );
+}
+
 export function formatReferenceSourceType(sourceType?: ReferenceSourceType | string): string {
-  return isRegulatorySourceType(sourceType) ? 'Regulatory product information' : 'Textbook';
+  if (isRegulatorySourceType(sourceType)) return 'Regulatory product information';
+  if (isClinicalGuidelineSourceType(sourceType)) return 'Clinical guideline';
+  return 'Textbook';
 }
 
 export const EMPTY_STATE_MESSAGE = 'Clinical content awaiting textbook verification.';
 export const PENDING_REFERENCE_MESSAGE = 'Textbook reference pending.';
 export const PENDING_REGULATORY_REFERENCE_MESSAGE = 'Regulatory citation metadata pending.';
+export const PENDING_GUIDELINE_REFERENCE_MESSAGE = 'Clinical guideline citation metadata pending.';
 export const NO_REFERENCED_DATA_MESSAGE = 'No referenced data available';
 export const VERIFIED_DATA_UNAVAILABLE_MESSAGE = 'Verified clinical data unavailable.';
 export const MISSING_DATA_RISK_NOTICE =

@@ -76,6 +76,27 @@ function applySourceSelection(ref: TextbookCitation, nextTitle: string): Textboo
           : 'draft',
     };
   }
+  if (matched?.sourceType === 'clinical_guideline') {
+    return {
+      ...ref,
+      textbookTitle: nextTitle,
+      sourceType: 'clinical_guideline',
+      publisher: ref.publisher?.trim() ? ref.publisher : matched.publisher || '',
+      jurisdiction: ref.jurisdiction?.trim() ? ref.jurisdiction : matched.jurisdiction || '',
+      edition: ref.edition?.trim() ? ref.edition : matched.edition || '',
+      publicationYear: ref.publicationYear?.trim()
+        ? ref.publicationYear
+        : matched.publicationYear || '',
+      officialSourceUrl: ref.officialSourceUrl?.trim()
+        ? ref.officialSourceUrl
+        : matched.officialSourceUrl || '',
+      // Never automatically promote clinical guideline citations to verified
+      verificationStatus:
+        ref.verificationStatus === 'published' || ref.verificationStatus === 'verified'
+          ? ref.verificationStatus
+          : 'draft',
+    };
+  }
   return {
     ...ref,
     textbookTitle: nextTitle,
@@ -88,7 +109,9 @@ const CitationEditorCard: React.FC<{
   onChange: (next: TextbookCitation) => void;
   onRemove: () => void;
 }> = ({ citation, onChange, onRemove }) => {
-  const isRegulatory = resolveCitationSourceType(citation) === 'regulatory_product_information';
+  const sourceType = resolveCitationSourceType(citation);
+  const isRegulatory = sourceType === 'regulatory_product_information';
+  const isGuideline = sourceType === 'clinical_guideline';
 
   return (
     <div className="grid gap-2 rounded bg-muted/40 p-2.5 sm:grid-cols-3">
@@ -157,6 +180,39 @@ const CitationEditorCard: React.FC<{
             placeholder="Official Source URL * (https://...)"
           />
         </>
+      ) : isGuideline ? (
+        <>
+          <Input
+            className="h-9 text-xs"
+            value={citation.edition}
+            onChange={(e) => onChange({ ...citation, edition: e.target.value })}
+            placeholder="Journal Issue * (e.g., Vol. 68, Issue 1)"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.publicationYear}
+            onChange={(e) => onChange({ ...citation, publicationYear: e.target.value })}
+            placeholder="Publication Year * (e.g., 2026)"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.section}
+            onChange={(e) => onChange({ ...citation, section: e.target.value })}
+            placeholder="Section *"
+          />
+          <Input
+            className="h-9 text-xs"
+            value={citation.pageNumber}
+            onChange={(e) => onChange({ ...citation, pageNumber: e.target.value })}
+            placeholder="Printed Page Range *"
+          />
+          <Input
+            className="h-9 text-xs sm:col-span-2"
+            value={citation.officialSourceUrl || ''}
+            onChange={(e) => onChange({ ...citation, officialSourceUrl: e.target.value })}
+            placeholder="DOI URL * (https://doi.org/...)"
+          />
+        </>
       ) : (
         <>
           <Input
@@ -202,7 +258,9 @@ const CitationEditorCard: React.FC<{
         <span className="text-[11px] text-muted-foreground">
           {isRegulatory
             ? 'Regulatory reference: requires title, publisher, revision date, section #, and official URL.'
-            : 'Textbook reference: requires permitted title, edition, publication year, and printed page #.'}
+            : isGuideline
+              ? 'Clinical guideline: requires exact title, journal issue, publication year, section, printed page range, and DOI URL.'
+              : 'Textbook reference: requires permitted title, edition, publication year, and printed page #.'}
         </span>
         <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
           <Trash2 className="h-3.5 w-3.5 text-destructive" />

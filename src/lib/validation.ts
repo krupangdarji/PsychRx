@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   findPermittedSource,
+  isClinicalGuidelineSourceType,
   isRegulatorySourceType,
 } from '@/src/data/permittedTextbooks';
 import {
@@ -23,9 +24,17 @@ export const referenceSourceTypeSchema = z.preprocess((val) => {
   ) {
     return 'regulatory_product_information';
   }
+  if (
+    norm === 'clinical_guideline' ||
+    norm === 'clinical guideline' ||
+    norm === 'clinical_practice_guideline' ||
+    norm === 'clinical practice guideline'
+  ) {
+    return 'clinical_guideline';
+  }
   if (norm === 'textbook') return 'textbook';
   return val;
-}, z.enum(['textbook', 'regulatory_product_information']));
+}, z.enum(['textbook', 'regulatory_product_information', 'clinical_guideline']));
 
 export const receptorTargetTypeSchema = z.enum([
   'receptor',
@@ -253,13 +262,21 @@ export function resolveCitationSourceType(
 ): ReferenceSourceType {
   const matched = findPermittedSource(citation.textbookTitle || '');
   if (matched) {
-    return matched.sourceType === 'regulatory_product_information'
-      ? 'regulatory_product_information'
-      : 'textbook';
+    if (matched.sourceType === 'regulatory_product_information') {
+      return 'regulatory_product_information';
+    }
+    if (matched.sourceType === 'clinical_guideline') {
+      return 'clinical_guideline';
+    }
+    return 'textbook';
   }
-  return isRegulatorySourceType(citation.sourceType)
-    ? 'regulatory_product_information'
-    : 'textbook';
+  if (isRegulatorySourceType(citation.sourceType)) {
+    return 'regulatory_product_information';
+  }
+  if (isClinicalGuidelineSourceType(citation.sourceType)) {
+    return 'clinical_guideline';
+  }
+  return 'textbook';
 }
 
 export function isValidOfficialSourceUrl(url?: string): boolean {
@@ -300,6 +317,15 @@ export function getCitationValidationDetails(
     if (!isValidOfficialSourceUrl(citation.officialSourceUrl)) {
       missingFields.push('official source URL');
     }
+  } else if (sourceType === 'clinical_guideline') {
+    if (!citation.textbookTitle?.trim()) missingFields.push('source title');
+    if (!citation.edition?.trim()) missingFields.push('journal issue');
+    if (!citation.publicationYear?.trim()) missingFields.push('publication year');
+    if (!citation.section?.trim()) missingFields.push('section');
+    if (!citation.pageNumber?.trim()) missingFields.push('printed page range');
+    if (!isValidOfficialSourceUrl(citation.officialSourceUrl)) {
+      missingFields.push('DOI URL');
+    }
   } else {
     if (!citation.edition?.trim()) missingFields.push('edition');
     if (!citation.publicationYear?.trim()) missingFields.push('publication year');
@@ -332,7 +358,7 @@ function collectCitationIssues(
       statementPreview,
       issue: 'unapproved_textbook',
       sourceType: details.sourceType,
-      detail: `Source "${ref.textbookTitle}" is not in the permitted textbook or regulatory source registry.`,
+      detail: `Source "${ref.textbookTitle}" is not in the permitted textbook, regulatory, or clinical guideline source registry.`,
     });
   }
   if (details.issues.includes('incomplete_citation')) {
@@ -344,7 +370,9 @@ function collectCitationIssues(
       detail:
         details.sourceType === 'regulatory_product_information'
           ? `Regulatory citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`
-          : `Textbook citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`,
+          : details.sourceType === 'clinical_guideline'
+            ? `Clinical guideline citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`
+            : `Textbook citation "${ref.textbookTitle}" is missing ${details.missingFields.join(', ')}.`,
     });
   }
 }
@@ -434,7 +462,7 @@ export function detectEntryMissingReferences(entry: ClinicalEntry): MissingRefer
         fieldLabel: entry.moduleType,
         statementPreview: stmt.text.slice(0, 90),
         issue: 'no_reference',
-        detail: 'Statement has no attached textbook or regulatory citation.',
+        detail: 'Statement has no attached textbook, regulatory, or clinical guideline citation.',
       });
     } else {
       for (const ref of stmt.references) {
@@ -615,6 +643,17 @@ export function canPublishMonograph(
     );
   }
 
+  const incompleteGuidelines = missing.filter(
+    (m) =>
+      m.issue === 'incomplete_citation' &&
+      m.sourceType === 'clinical_guideline'
+  );
+  if (incompleteGuidelines.length > 0) {
+    reasons.push(
+      `${incompleteGuidelines.length} clinical guideline citation(s) are missing source title, journal issue, publication year, section, printed page range, or DOI URL.`
+    );
+  }
+
   const ackedKeys = new Set(
     (monograph.unsupportedSectionAcknowledgements || [])
       .filter((a) => a.fieldKey && a.acknowledgedBy?.trim() && a.acknowledgedAt?.trim())
@@ -723,7 +762,9 @@ export function canPublishClinicalEntry(entry: ClinicalEntry): {
     (entry.references?.length || 0) +
     (entry.statements || []).reduce((sum, s) => sum + (s.references?.length || 0), 0);
   if (totalRefs === 0) {
-    reasons.push('At least one permitted textbook or regulatory citation is required.');
+    reasons.push(
+      'At least one permitted textbook, regulatory, or clinical guideline citation is required.'
+    );
   }
 
   const refIssues = detectEntryMissingReferences(entry);
@@ -733,6 +774,24 @@ export function canPublishClinicalEntry(entry: ClinicalEntry): {
   if (criticalRefIssues.length > 0) {
     reasons.push(
       `${criticalRefIssues.length} statement(s) or citation(s) lack a valid permitted reference.`
+    );
+  }
+
+  const incompleteGuidelineIssues = refIssues.filter(
+    (i) => i.issue === 'incomplete_citation' && i.sourceType === 'clinical_guideline'
+  );
+  if (incompleteGuidelineIssues.length > 0) {
+    reasons.push(
+      `${incompleteGuidelineIssues.length} clinical guideline citation(s) are missing source title, journal issue, publication year, section, printed page range, or DOI URL.`
+    );
+  }
+
+  const incompleteRegulatoryIssues = refIssues.filter(
+    (i) => i.issue === 'incomplete_citation' && i.sourceType === 'regulatory_product_information'
+  );
+  if (incompleteRegulatoryIssues.length > 0) {
+    reasons.push(
+      `${incompleteRegulatoryIssues.length} regulatory citation(s) are missing source title, publisher, revision date, section number, or official source URL.`
     );
   }
 
@@ -764,17 +823,189 @@ export function canPublishClinicalEntry(entry: ClinicalEntry): {
   return { allowed: reasons.length === 0, reasons };
 }
 
+export interface EntryCitationStats {
+  entryLevelTotal: number;
+  entryLevelVerified: number;
+  statementLevelTotal: number;
+  statementLevelVerified: number;
+  total: number;
+  verified: number;
+  unverified: number;
+  unapproved: number;
+  incomplete: number;
+  allVerified: boolean;
+}
+
+export function getClinicalEntryCitationStats(entry: ClinicalEntry): EntryCitationStats {
+  const isVerifiedCitation = (r: TextbookCitation) =>
+    r.verificationStatus === 'verified' || r.verificationStatus === 'published';
+
+  const entryRefs = entry.references || [];
+  const statementRefs = (entry.statements || []).flatMap((s) => s.references || []);
+  const allRefs = [...entryRefs, ...statementRefs];
+
+  const entryLevelVerified = entryRefs.filter(isVerifiedCitation).length;
+  const statementLevelVerified = statementRefs.filter(isVerifiedCitation).length;
+  const verified = entryLevelVerified + statementLevelVerified;
+
+  let unapproved = 0;
+  let incomplete = 0;
+  for (const ref of allRefs) {
+    const details = getCitationValidationDetails(ref);
+    if (details.issues.includes('unapproved_textbook')) unapproved += 1;
+    if (details.issues.includes('incomplete_citation')) incomplete += 1;
+  }
+
+  return {
+    entryLevelTotal: entryRefs.length,
+    entryLevelVerified,
+    statementLevelTotal: statementRefs.length,
+    statementLevelVerified,
+    total: allRefs.length,
+    verified,
+    unverified: allRefs.length - verified,
+    unapproved,
+    incomplete,
+    allVerified: allRefs.length > 0 && verified === allRefs.length,
+  };
+}
+
+export type EntryBlockReasonCode =
+  | 'unverified_citation'
+  | 'unapproved_source'
+  | 'incomplete_citation'
+  | 'missing_reviewer'
+  | 'missing_review_date'
+  | 'no_reference'
+  | 'invalid_algorithm_metadata'
+  | 'invalid_module_metadata'
+  | 'entry_not_verified_or_published';
+
+export interface EntryBlockReason {
+  code: EntryBlockReasonCode;
+  label: string;
+  detail: string;
+}
+
+export function getClinicalEntryBlockReasons(entry: ClinicalEntry): EntryBlockReason[] {
+  const reasons: EntryBlockReason[] = [];
+  const stats = getClinicalEntryCitationStats(entry);
+  const refIssues = detectEntryMissingReferences(entry);
+
+  if (!entry.reviewerName?.trim()) {
+    reasons.push({
+      code: 'missing_reviewer',
+      label: 'Missing reviewer',
+      detail: 'Clinical reviewer name is required.',
+    });
+  }
+  if (!entry.lastReviewedDate?.trim()) {
+    reasons.push({
+      code: 'missing_review_date',
+      label: 'Missing review date',
+      detail: 'Last reviewed date is required.',
+    });
+  }
+
+  if (stats.total === 0) {
+    reasons.push({
+      code: 'no_reference',
+      label: 'No reference',
+      detail:
+        'At least one permitted textbook, regulatory, or clinical guideline citation is required.',
+    });
+  } else {
+    const unreferencedStatements = refIssues.filter((i) => i.issue === 'no_reference').length;
+    if (unreferencedStatements > 0) {
+      reasons.push({
+        code: 'no_reference',
+        label: 'Unreferenced statement',
+        detail: `${unreferencedStatements} statement(s) have no attached citation.`,
+      });
+    }
+  }
+
+  if (stats.unapproved > 0) {
+    const firstUnapproved = refIssues.find((i) => i.issue === 'unapproved_textbook');
+    reasons.push({
+      code: 'unapproved_source',
+      label: `Unapproved source (${stats.unapproved})`,
+      detail:
+        firstUnapproved?.detail ||
+        `${stats.unapproved} citation(s) reference a source outside the permitted registry.`,
+    });
+  }
+
+  if (stats.incomplete > 0) {
+    const firstIncomplete = refIssues.find((i) => i.issue === 'incomplete_citation');
+    reasons.push({
+      code: 'incomplete_citation',
+      label: `Incomplete citation (${stats.incomplete})`,
+      detail:
+        firstIncomplete?.detail ||
+        `${stats.incomplete} citation(s) are missing required metadata fields.`,
+    });
+  }
+
+  if (stats.total > 0 && stats.unverified > 0) {
+    reasons.push({
+      code: 'unverified_citation',
+      label: `Unverified citation (${stats.unverified}/${stats.total})`,
+      detail: `${stats.unverified} of ${stats.total} citation(s) (${stats.entryLevelTotal - stats.entryLevelVerified} entry-level, ${stats.statementLevelTotal - stats.statementLevelVerified} statement-level) are not individually verified.`,
+    });
+  }
+
+  if (entry.moduleType === 'algorithm') {
+    const parsed = treatmentAlgorithmMetadataSchema.safeParse(entry.metadata);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const fieldPath = issue?.path?.length ? `${issue.path.join('.')}: ` : '';
+      reasons.push({
+        code: 'invalid_algorithm_metadata',
+        label: 'Invalid algorithm metadata',
+        detail: `Algorithm metadata is incomplete or invalid (${fieldPath}${issue?.message || 'missing required structure'}).`,
+      });
+    }
+  } else if (entry.moduleType === 'dose_equivalence') {
+    const parsed = doseEquivalenceMetadataSchema.safeParse(entry.metadata);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      reasons.push({
+        code: 'invalid_module_metadata',
+        label: 'Invalid equivalence metadata',
+        detail: `Dose equivalence metadata is incomplete (${issue?.message || 'invalid metadata'}).`,
+      });
+    }
+  } else if (entry.moduleType === 'switching' || entry.moduleType === 'deprescribing') {
+    if (entry.metadata) {
+      const parsed = switchingProtocolMetadataSchema.safeParse(entry.metadata);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        reasons.push({
+          code: 'invalid_module_metadata',
+          label: 'Invalid switching metadata',
+          detail: `Switching/deprescribing metadata is incomplete (${issue?.message || 'invalid metadata'}).`,
+        });
+      }
+    }
+  }
+
+  if (entry.status !== 'verified' && entry.status !== 'published') {
+    reasons.push({
+      code: 'entry_not_verified_or_published',
+      label: `Status: ${entry.status.replace('_', ' ')}`,
+      detail: 'Entry status must be verified or published to appear in clinical modules.',
+    });
+  }
+
+  return reasons;
+}
+
 export function isClinicalEntryClinicallyVerified(entry: ClinicalEntry): boolean {
   const gate = canPublishClinicalEntry(entry);
   if (!gate.allowed) return false;
   if (entry.status !== 'verified' && entry.status !== 'published') return false;
-  const allRefs = [
-    ...(entry.references || []),
-    ...(entry.statements || []).flatMap((s) => s.references || []),
-  ];
-  return (
-    allRefs.length > 0 &&
-    allRefs.every((r) => r.verificationStatus === 'verified' || r.verificationStatus === 'published')
-  );
+  const stats = getClinicalEntryCitationStats(entry);
+  return stats.allVerified;
 }
 

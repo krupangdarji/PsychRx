@@ -190,7 +190,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && (!('shortCode' in data) || (data.shortCode is string && data.shortCode.size() <= 40))
-        && (!('sourceType' in data) || data.sourceType in ['textbook', 'regulatory_product_information'])
+        && (!('sourceType' in data) || data.sourceType in ['textbook', 'regulatory_product_information', 'clinical_guideline'])
         && (!('authorsOrEditors' in data) || (data.authorsOrEditors is string && data.authorsOrEditors.size() <= 240))
         && (!('edition' in data) || (data.edition is string && data.edition.size() <= 60))
         && (!('publicationYear' in data) || (data.publicationYear is string && data.publicationYear.size() <= 20))

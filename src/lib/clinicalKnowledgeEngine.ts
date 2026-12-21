@@ -18,10 +18,14 @@ import {
 import {
   canPublishClinicalEntry,
   doseEquivalenceMetadataSchema,
+  getClinicalEntryBlockReasons,
+  getClinicalEntryCitationStats,
   isClinicalEntryClinicallyVerified,
   resolveCitationSourceType,
   switchingProtocolMetadataSchema,
   treatmentAlgorithmMetadataSchema,
+  type EntryBlockReason,
+  type EntryCitationStats,
 } from '@/src/lib/validation';
 import type {
   ClinicalEntry,
@@ -53,6 +57,7 @@ export type VerificationBadgeState =
 
 export type SourceAuthorityKind =
   | 'regulatory'
+  | 'guideline'
   | 'textbook'
   | 'mixed'
   | 'unreferenced';
@@ -84,23 +89,36 @@ export function evaluateVerificationSummary(
   ).length;
 
   let regCount = 0;
+  let guideCount = 0;
   let tbCount = 0;
   for (const r of refs) {
-    if (resolveCitationSourceType(r) === 'regulatory_product_information') {
+    const type = resolveCitationSourceType(r);
+    if (type === 'regulatory_product_information') {
       regCount += 1;
+    } else if (type === 'clinical_guideline') {
+      guideCount += 1;
     } else {
       tbCount += 1;
     }
   }
 
+  const presentKinds = [
+    regCount > 0 ? 'Regulatory' : null,
+    guideCount > 0 ? 'Guideline' : null,
+    tbCount > 0 ? 'Textbook' : null,
+  ].filter(Boolean) as string[];
+
   let authorityKind: SourceAuthorityKind = 'unreferenced';
   let authorityLabel = 'Unreferenced';
-  if (regCount > 0 && tbCount > 0) {
+  if (presentKinds.length > 1) {
     authorityKind = 'mixed';
-    authorityLabel = 'Regulatory + Textbook';
+    authorityLabel = presentKinds.join(' + ');
   } else if (regCount > 0) {
     authorityKind = 'regulatory';
     authorityLabel = 'Regulatory Prescribing Info';
+  } else if (guideCount > 0) {
+    authorityKind = 'guideline';
+    authorityLabel = 'Clinical Guideline';
   } else if (tbCount > 0) {
     authorityKind = 'textbook';
     authorityLabel = 'Approved Textbook';
@@ -1533,6 +1551,8 @@ export interface ParsedTreatmentAlgorithmRecord {
   entry: ClinicalEntry;
   isVerifiedAlgorithm: boolean;
   structured: ReturnType<typeof treatmentAlgorithmMetadataSchema.safeParse>['data'] | null;
+  citationStats: EntryCitationStats;
+  blockReasons: EntryBlockReason[];
   gateReasons: string[];
 }
 
@@ -1546,11 +1566,17 @@ export function extractTreatmentAlgorithms(
         ? treatmentAlgorithmMetadataSchema.safeParse(entry.metadata)
         : null;
       const gate = canPublishClinicalEntry(entry);
+      const citationStats = getClinicalEntryCitationStats(entry);
+      const blockReasons = getClinicalEntryBlockReasons(entry);
+      const isVerifiedAlgorithm =
+        isClinicalEntryClinicallyVerified(entry) && Boolean(parsed && parsed.success);
       return {
         entry,
-        isVerifiedAlgorithm: isClinicalEntryClinicallyVerified(entry),
+        isVerifiedAlgorithm,
         structured: parsed && parsed.success ? parsed.data : null,
-        gateReasons: gate.reasons,
+        citationStats,
+        blockReasons,
+        gateReasons: blockReasons.length > 0 ? blockReasons.map((r) => r.detail) : gate.reasons,
       };
     });
 }

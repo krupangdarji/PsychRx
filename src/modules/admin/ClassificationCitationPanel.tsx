@@ -31,7 +31,7 @@ export const ClassificationCitationPanel: React.FC<ClassificationCitationPanelPr
   // Citation governance state
   const [citSearch, setCitSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ContentStatus>('draft');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'textbook' | 'regulatory'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'textbook' | 'regulatory' | 'guideline'>('all');
   const [visibleLimit, setVisibleLimit] = useState(50);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [targetStatus, setTargetStatus] = useState<ContentStatus>('verified');
@@ -95,6 +95,7 @@ export const ClassificationCitationPanel: React.FC<ClassificationCitationPanelPr
       if (statusFilter !== 'all' && item.citation.verificationStatus !== statusFilter) return false;
       if (sourceFilter === 'textbook' && item.sourceTypeLabel !== 'Textbook') return false;
       if (sourceFilter === 'regulatory' && item.sourceTypeLabel !== 'Regulatory SmPC') return false;
+      if (sourceFilter === 'guideline' && item.sourceTypeLabel !== 'Clinical Guideline') return false;
       if (!q) return true;
       return (
         item.drugName.toLowerCase().includes(q) ||
@@ -301,12 +302,17 @@ export const ClassificationCitationPanel: React.FC<ClassificationCitationPanelPr
               <select
                 aria-label="Filter citations by source type"
                 value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value as 'all' | 'textbook' | 'regulatory')}
+                onChange={(e) =>
+                  setSourceFilter(
+                    e.target.value as 'all' | 'textbook' | 'regulatory' | 'guideline'
+                  )
+                }
                 className="h-9 rounded-md border border-input bg-card px-2.5 text-xs text-foreground"
               >
                 <option value="all">All Source Types</option>
                 <option value="textbook">Textbooks Only</option>
                 <option value="regulatory">Regulatory SmPC Only</option>
+                <option value="guideline">Clinical Guidelines Only</option>
               </select>
             </div>
 

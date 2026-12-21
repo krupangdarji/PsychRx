@@ -9,6 +9,7 @@ import {
 } from '@/src/lib/validation';
 import {
   MONOGRAPH_STATEMENT_FIELDS,
+  type ClinicalEntry,
   type ClinicalRevision,
   type ClinicalSeverity,
   type ClinicalStatement,
@@ -552,6 +553,12 @@ export interface CitationGovernanceItem {
 
 export function buildCitationGovernanceQueue(drugs: DrugMonograph[]): CitationGovernanceItem[] {
   const items: CitationGovernanceItem[] = [];
+  const formatQueueSourceLabel = (sourceType: CitationGovernanceItem['citation']['sourceType']) =>
+    sourceType === 'regulatory_product_information'
+      ? 'Regulatory SmPC'
+      : sourceType === 'clinical_guideline'
+        ? 'Clinical Guideline'
+        : 'Textbook';
 
   for (const drug of drugs) {
     (drug.references || []).forEach((cit, rIdx) => {
@@ -567,10 +574,7 @@ export function buildCitationGovernanceQueue(drugs: DrugMonograph[]): CitationGo
         metadataComplete: !details.issues.includes('incomplete_citation'),
         missingMetadataFields: details.missingFields,
         permittedSourceValid: details.isPermitted,
-        sourceTypeLabel:
-          details.sourceType === 'regulatory_product_information'
-            ? 'Regulatory SmPC'
-            : 'Textbook',
+        sourceTypeLabel: formatQueueSourceLabel(details.sourceType),
         location: { kind: 'monograph_ref', refIndex: rIdx },
       });
     });
@@ -591,10 +595,7 @@ export function buildCitationGovernanceQueue(drugs: DrugMonograph[]): CitationGo
             metadataComplete: !details.issues.includes('incomplete_citation'),
             missingMetadataFields: details.missingFields,
             permittedSourceValid: details.isPermitted,
-            sourceTypeLabel:
-              details.sourceType === 'regulatory_product_information'
-                ? 'Regulatory SmPC'
-                : 'Textbook',
+            sourceTypeLabel: formatQueueSourceLabel(details.sourceType),
             location: { kind: 'statement', fieldKey: field.key, statementIndex: sIdx, refIndex: rIdx },
           });
         });
@@ -615,10 +616,7 @@ export function buildCitationGovernanceQueue(drugs: DrugMonograph[]): CitationGo
           metadataComplete: !details.issues.includes('incomplete_citation'),
           missingMetadataFields: details.missingFields,
           permittedSourceValid: details.isPermitted,
-          sourceTypeLabel:
-            details.sourceType === 'regulatory_product_information'
-              ? 'Regulatory SmPC'
-              : 'Textbook',
+          sourceTypeLabel: formatQueueSourceLabel(details.sourceType),
           location: { kind: 'receptor', rowIndex: rowIdx, refIndex: rIdx },
         });
       });
@@ -638,10 +636,7 @@ export function buildCitationGovernanceQueue(drugs: DrugMonograph[]): CitationGo
           metadataComplete: !details.issues.includes('incomplete_citation'),
           missingMetadataFields: details.missingFields,
           permittedSourceValid: details.isPermitted,
-          sourceTypeLabel:
-            details.sourceType === 'regulatory_product_information'
-              ? 'Regulatory SmPC'
-              : 'Textbook',
+          sourceTypeLabel: formatQueueSourceLabel(details.sourceType),
           location: { kind: 'cyp', rowIndex: rowIdx, refIndex: rIdx },
         });
       });
@@ -718,3 +713,134 @@ export function applyBatchCitationVerificationToDrug(
 
   return { updatedDrug: nextDrug, updatedCount };
 }
+
+export interface EntryCitationItem {
+  key: string;
+  scope: 'entry' | 'statement';
+  locationLabel: string;
+  statementPreview: string;
+  citation: TextbookCitation;
+  metadataComplete: boolean;
+  missingMetadataFields: string[];
+  permittedSourceValid: boolean;
+  sourceTypeLabel: string;
+  refIndex: number;
+  statementIndex?: number;
+}
+
+function formatEntrySourceTypeLabel(sourceType: TextbookCitation['sourceType']): string {
+  return sourceType === 'regulatory_product_information'
+    ? 'Regulatory SmPC'
+    : sourceType === 'clinical_guideline'
+      ? 'Clinical Guideline'
+      : 'Textbook';
+}
+
+export function listClinicalEntryCitations(entry: ClinicalEntry): EntryCitationItem[] {
+  const items: EntryCitationItem[] = [];
+
+  (entry.references || []).forEach((cit, rIdx) => {
+    const details = getCitationValidationDetails(cit);
+    items.push({
+      key: `entry::${rIdx}::${cit.id}`,
+      scope: 'entry',
+      locationLabel: 'Entry-level reference',
+      statementPreview: entry.title,
+      citation: cit,
+      metadataComplete: !details.issues.includes('incomplete_citation'),
+      missingMetadataFields: details.missingFields,
+      permittedSourceValid: details.isPermitted,
+      sourceTypeLabel: formatEntrySourceTypeLabel(details.sourceType),
+      refIndex: rIdx,
+    });
+  });
+
+  (entry.statements || []).forEach((stmt, sIdx) => {
+    const labelSuffix = stmt.label?.trim() ? ` — ${stmt.label.trim()}` : '';
+    (stmt.references || []).forEach((cit, rIdx) => {
+      const details = getCitationValidationDetails(cit);
+      items.push({
+        key: `stmt::${sIdx}::${rIdx}::${cit.id}`,
+        scope: 'statement',
+        locationLabel: `Statement ${sIdx + 1}${labelSuffix}`,
+        statementPreview: stmt.text,
+        citation: cit,
+        metadataComplete: !details.issues.includes('incomplete_citation'),
+        missingMetadataFields: details.missingFields,
+        permittedSourceValid: details.isPermitted,
+        sourceTypeLabel: formatEntrySourceTypeLabel(details.sourceType),
+        refIndex: rIdx,
+        statementIndex: sIdx,
+      });
+    });
+  });
+
+  return items;
+}
+
+export function applyExplicitCitationVerificationToEntry(
+  entry: ClinicalEntry,
+  selectedKeys: Set<string>,
+  options: {
+    targetStatus: ContentStatus;
+    reviewerName: string;
+    reviewDate: string;
+    verificationNote?: string;
+    confirmedExplicitly: boolean;
+    updateEntryReviewer?: boolean;
+  }
+): { updatedEntry: ClinicalEntry; updatedCount: number } {
+  if (!options.confirmedExplicitly) {
+    throw new Error(
+      'Explicit reviewer confirmation is required before modifying citation verification statuses.'
+    );
+  }
+  const cleanReviewer = options.reviewerName.trim();
+  const cleanDate = options.reviewDate.trim();
+  if (!cleanReviewer) {
+    throw new Error('Reviewer name is required for citation verification audit records.');
+  }
+  if (!cleanDate) {
+    throw new Error('Review date is required for citation verification audit records.');
+  }
+
+  let updatedCount = 0;
+  const note = options.verificationNote?.trim();
+
+  const maybeUpdate = (cit: TextbookCitation, key: string): TextbookCitation => {
+    if (!selectedKeys.has(key)) return cit;
+    updatedCount += 1;
+    return {
+      ...cit,
+      verificationStatus: options.targetStatus,
+      reviewDate: cleanDate,
+      verifiedBy: cleanReviewer,
+      ...(note ? { notes: cit.notes ? `${cit.notes} | ${note}` : note } : {}),
+    };
+  };
+
+  // Preserve every existing entry-level and statement-level citation intact
+  const nextEntryRefs = (entry.references || []).map((cit, rIdx) =>
+    maybeUpdate(cit, `entry::${rIdx}::${cit.id}`)
+  );
+  const nextStatements = (entry.statements || []).map((stmt, sIdx) => ({
+    ...stmt,
+    references: (stmt.references || []).map((cit, rIdx) =>
+      maybeUpdate(cit, `stmt::${sIdx}::${rIdx}::${cit.id}`)
+    ),
+  }));
+
+  const shouldUpdateEntryReviewer = options.updateEntryReviewer !== false && updatedCount > 0;
+
+  return {
+    updatedEntry: {
+      ...entry,
+      references: nextEntryRefs,
+      statements: nextStatements,
+      reviewerName: shouldUpdateEntryReviewer ? cleanReviewer : entry.reviewerName,
+      lastReviewedDate: shouldUpdateEntryReviewer ? cleanDate : entry.lastReviewedDate,
+    },
+    updatedCount,
+  };
+}
+

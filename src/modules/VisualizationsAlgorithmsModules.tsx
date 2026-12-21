@@ -25,6 +25,7 @@ import { useClinical } from '@/src/context/ClinicalContext';
 import { resolveDrugClassification } from '@/src/data/classificationRegistry';
 import {
   formatReferenceSourceType,
+  isClinicalGuidelineSourceType,
   isRegulatorySourceType,
   NO_REFERENCED_DATA_MESSAGE,
   PENDING_REFERENCE_MESSAGE,
@@ -384,6 +385,10 @@ export const TreatmentAlgorithmsModule: React.FC<{ onSelectDrug?: (id: string) =
     () => parsedAlgorithms.filter((a) => a.isVerifiedAlgorithm && a.structured),
     [parsedAlgorithms]
   );
+  const blockedAlgorithms = useMemo(
+    () => parsedAlgorithms.filter((a) => !(a.isVerifiedAlgorithm && a.structured)),
+    [parsedAlgorithms]
+  );
 
   const q = queryText.trim().toLowerCase();
   const filteredVerified = useMemo(() => {
@@ -444,7 +449,7 @@ export const TreatmentAlgorithmsModule: React.FC<{ onSelectDrug?: (id: string) =
       </div>
 
       {/* Verification Gate Status */}
-      <div className="rounded-lg border border-amber-500/30 bg-amber-50/50 p-4 dark:bg-amber-950/20">
+      <div className="rounded-lg border border-amber-500/30 bg-amber-50/50 p-4 dark:bg-amber-950/20 space-y-3">
         <div className="flex items-start gap-2.5 text-xs">
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
           <div className="space-y-1">
@@ -454,14 +459,40 @@ export const TreatmentAlgorithmsModule: React.FC<{ onSelectDrug?: (id: string) =
             <p className="text-muted-foreground leading-relaxed">
               Verified active algorithms: <strong className="text-foreground">{verifiedAlgorithms.length}</strong>{' '}
               (Blocked pending metadata/citation sign-off:{' '}
-              <strong className="text-foreground">
-                {parsedAlgorithms.length - verifiedAlgorithms.length}
-              </strong>
+              <strong className="text-foreground">{blockedAlgorithms.length}</strong>
               ). Treatment hierarchies are never automatically inferred or synthesized from drug
               monograph indication lists.
             </p>
           </div>
         </div>
+
+        {blockedAlgorithms.length > 0 && (
+          <div className="border-t border-amber-500/25 pt-3 space-y-1.5 text-xs">
+            <p className="font-semibold text-foreground">
+              Blocked Published Algorithms ({blockedAlgorithms.length})
+            </p>
+            <div className="space-y-1.5">
+              {blockedAlgorithms.map((alg) => (
+                <div
+                  key={alg.entry.id}
+                  className="flex flex-wrap items-baseline justify-between gap-2 rounded bg-background/70 px-3 py-2 border border-amber-500/20"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-foreground">{alg.entry.title}</span>
+                    <span className="ml-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      ({alg.citationStats.verified}/{alg.citationStats.total} verified citations)
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                    {alg.blockReasons.length > 0
+                      ? alg.blockReasons.map((r) => r.label).join(' · ')
+                      : 'Invalid algorithm metadata'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 13 Priority Disorder Filter Bar */}
@@ -945,6 +976,7 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
               const citationCount = indexed.countsByTextbookTitle.get(normTitle) || 0;
               const recordCount = indexed.uniqueSourcesByTextbookTitle.get(normTitle) || 0;
               const isRegulatory = isRegulatorySourceType(book.sourceType);
+              const isGuideline = isClinicalGuidelineSourceType(book.sourceType);
               return (
                 <tr key={book.id} className="hover:bg-muted/25">
                   <td className="px-4 py-3 font-mono font-medium text-muted-foreground whitespace-nowrap">
@@ -970,7 +1002,7 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
                     {book.jurisdiction ? ` · ${book.jurisdiction}` : ''}
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
-                    {isRegulatory
+                    {isRegulatory || isGuideline
                       ? book.publisher || book.authorsOrEditors || 'Publisher required on citation'
                       : book.authorsOrEditors || PENDING_REFERENCE_MESSAGE}
                   </td>
@@ -989,6 +1021,24 @@ export const TextbookLibraryModule: React.FC<{ onSelectDrug?: (id: string) => vo
                       ) : (
                         book.revisionDate || 'Section & URL cited per entry'
                       )
+                    ) : isGuideline ? (
+                      <div className="space-y-0.5">
+                        <div>
+                          {[book.edition, book.publicationYear].filter(Boolean).join(' · ') ||
+                            'Issue & year cited per entry'}
+                        </div>
+                        {isValidOfficialSourceUrl(book.officialSourceUrl) && (
+                          <a
+                            href={book.officialSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400"
+                          >
+                            DOI Link
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        )}
+                      </div>
                     ) : book.edition || book.publicationYear ? (
                       [book.edition && `Ed. ${book.edition}`, book.publicationYear]
                         .filter(Boolean)

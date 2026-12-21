@@ -842,7 +842,8 @@ export const SystemHealthDashboard: React.FC<SystemHealthDashboardProps> = ({
               </p>
               <p className="text-[11px] text-muted-foreground">
                 {report.citationSummary.textbookCitationsCount} textbook ·{' '}
-                {report.citationSummary.regulatoryCitationsCount} regulatory
+                {report.citationSummary.regulatoryCitationsCount} regulatory ·{' '}
+                {report.citationSummary.guidelineCitationsCount} guideline
               </p>
             </div>
             <div className="rounded border border-border bg-muted/30 p-3">

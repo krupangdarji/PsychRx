@@ -182,10 +182,12 @@ export interface SystemHealthAuditReport {
     totalCitationsScanned: number;
     textbookCitationsCount: number;
     regulatoryCitationsCount: number;
+    guidelineCitationsCount: number;
     publishedMonographsWithUnresolvedCitationFlags: number;
     unapprovedSourcesCount: number;
     incompleteTextbookCitationsCount: number;
     incompleteRegulatoryCitationsCount: number;
+    incompleteGuidelineCitationsCount: number;
     statementsWithoutReferencesCount: number;
     draftStatusCitationsInPublishedMonographs: number;
     monographsWithDraftStatusCitations: number;
@@ -895,9 +897,11 @@ export function runSystemHealthAudit(input: SystemHealthAuditInput): SystemHealt
   let totalCitationsScanned = 0;
   let textbookCitationsCount = 0;
   let regulatoryCitationsCount = 0;
+  let guidelineCitationsCount = 0;
   let unapprovedSourcesCount = 0;
   let incompleteTextbookCitationsCount = 0;
   let incompleteRegulatoryCitationsCount = 0;
+  let incompleteGuidelineCitationsCount = 0;
   let statementsWithoutReferencesCount = 0;
   let draftStatusCitationsInPublishedMonographs = 0;
   let monographsWithDraftStatusCitations = 0;
@@ -915,6 +919,8 @@ export function runSystemHealthAudit(input: SystemHealthAuditInput): SystemHealt
       if (issue.issue === 'incomplete_citation') {
         if (issue.sourceType === 'regulatory_product_information') {
           incompleteRegulatoryCitationsCount += 1;
+        } else if (issue.sourceType === 'clinical_guideline') {
+          incompleteGuidelineCitationsCount += 1;
         } else {
           incompleteTextbookCitationsCount += 1;
         }
@@ -928,6 +934,8 @@ export function runSystemHealthAudit(input: SystemHealthAuditInput): SystemHealt
       const details = getCitationValidationDetails(ref);
       if (details.sourceType === 'regulatory_product_information') {
         regulatoryCitationsCount += 1;
+      } else if (details.sourceType === 'clinical_guideline') {
+        guidelineCitationsCount += 1;
       } else {
         textbookCitationsCount += 1;
       }
@@ -1497,11 +1505,13 @@ export function runSystemHealthAudit(input: SystemHealthAuditInput): SystemHealt
       totalCitationsScanned,
       textbookCitationsCount,
       regulatoryCitationsCount,
+      guidelineCitationsCount,
       publishedMonographsWithUnresolvedCitationFlags:
         publishedMonographsWithUnresolvedCitationFlags.length,
       unapprovedSourcesCount,
       incompleteTextbookCitationsCount,
       incompleteRegulatoryCitationsCount,
+      incompleteGuidelineCitationsCount,
       statementsWithoutReferencesCount,
       draftStatusCitationsInPublishedMonographs,
       monographsWithDraftStatusCitations,
